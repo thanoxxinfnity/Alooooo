@@ -1,0 +1,1127 @@
+class_name HistoryAndSettingsUI
+extends CanvasLayer
+## Glassmorphic mobile HUD: model switcher, voice quick-switch, subtitles,
+## mic/text input, Chat History + Memory drawer and the Settings drawer
+## (API, Voice, Avatar, Male Models via Sketchfab).
+
+signal open_requested(what: String)
+
+const C_PANEL := Color(0.07, 0.07, 0.14, 0.80)
+const C_BORDER := Color(1, 1, 1, 0.16)
+const C_ACCENT := Color(0.70, 0.50, 1.0, 0.95)
+const C_TEXT := Color(0.95, 0.95, 1.0, 1.0)
+const C_DIM := Color(0.78, 0.78, 0.9, 0.75)
+const PROVIDERS := {
+	"Groq": "https://api.groq.com/openai/v1",
+	"Gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
+	"OpenRouter": "https://openrouter.ai/api/v1",
+	"OpenAI": "https://api.openai.com/v1",
+}
+
+var api: APIClient
+var models: ModelManager
+var tts: TTSAndLipSync
+var brain: BrainManager
+var avatar: PhysicsAvatarController
+var actions: AndroidActions
+
+var _theme: Theme
+var _root: Control
+var _layout: MarginContainer
+var _status: Label
+var _status_base := ""
+var _toast_id := 0
+var _subtitle_panel: PanelContainer
+var _subtitle: Label
+var _input: LineEdit
+var _mic_btn: Button
+var _recording := false
+var _model_bar: HBoxContainer
+var _model_group := ButtonGroup.new()
+var _voice_bar: HBoxContainer
+var _voice_group := ButtonGroup.new()
+var _proactive_chk: CheckButton
+var _kb_pad := -1
+var _safe_top := 0
+
+var _hist_drawer: PanelContainer
+var _hist_tabs: TabContainer
+var _hist_search: LineEdit
+var _hist_list: VBoxContainer
+var _mem_list: VBoxContainer
+var _mem_input: LineEdit
+var _clear_armed := false
+var _clear_btn: Button
+
+var _set_drawer: PanelContainer
+var _set_tabs: TabContainer
+var _f_base: LineEdit
+var _f_key: LineEdit
+var _f_model: LineEdit
+var _opt_models: OptionButton
+var _hdr_box: VBoxContainer
+var _f_sketch: LineEdit
+var _f_wurl: LineEdit
+var _f_wkey: LineEdit
+var _f_wmodel: LineEdit
+var _api_status: Label
+
+var _voice_info: Label
+var _preset_btns: Dictionary = {}
+var _auto_link: CheckButton
+var _sl_pitch: HSlider
+var _sl_rate: HSlider
+var _lb_pitch: Label
+var _lb_rate: Label
+var _opt_voice: OptionButton
+var _custom_chk: CheckButton
+var _f_turl: LineEdit
+var _f_tkey: LineEdit
+var _f_tmodel: LineEdit
+var _f_tvoice: LineEdit
+
+var _slot_box: VBoxContainer
+var _import_target: OptionButton
+var _dl_box: VBoxContainer
+var _avatar_busy: Label
+var _fd: FileDialog
+var _flip_chk: CheckButton
+var _ragdoll_chk: CheckButton
+
+var _f_msearch: LineEdit
+var _male_status: Label
+var _male_results: VBoxContainer
+var _male_more: Button
+var _male_next := ""
+var _syncing := false
+
+
+func _ready() -> void:
+	layer = 10
+	_theme = _make_theme()
+	_build_hud()
+	_build_history_drawer()
+	_build_settings_drawer()
+	_build_file_dialog()
+
+
+func setup(p_api: APIClient, p_models: ModelManager, p_tts: TTSAndLipSync, p_brain: BrainManager, p_avatar: PhysicsAvatarController, p_actions: AndroidActions) -> void:
+	api = p_api
+	models = p_models
+	tts = p_tts
+	brain = p_brain
+	avatar = p_avatar
+	actions = p_actions
+	_apply_safe_area()
+	models.slots_changed.connect(_refresh_slots)
+	models.model_equipped.connect(func(_i: Dictionary) -> void: _refresh_slots())
+	models.model_failed.connect(func(_id: String, why: String) -> void: toast(why, 5.0))
+	models.busy_changed.connect(_on_busy)
+	tts.preset_changed.connect(func(_p: Dictionary) -> void: _sync_voice_ui())
+	tts.voices_refreshed.connect(_sync_voice_ui)
+	brain.emotion_changed.connect(_on_emotion)
+	brain.thinking_changed.connect(_on_thinking)
+	brain.reply_ready.connect(_on_reply)
+	brain.status.connect(_on_brain_status)
+	brain.history_changed.connect(_on_history_changed)
+	brain.memory_changed.connect(_refresh_memory)
+	tts.speech_finished.connect(func(_c: bool) -> void: _fade_subtitle_later())
+	_proactive_chk.button_pressed = brain.proactive_enabled
+	_load_api_fields()
+	_refresh_slots()
+	_build_voice_buttons()
+	_sync_voice_ui()
+	_refresh_history()
+	_refresh_memory()
+	_flip_chk.button_pressed = bool(api.cfg.get("flip_facing", false))
+	_ragdoll_chk.button_pressed = bool(api.cfg.get("ragdoll", true))
+	_set_status("Ready")
+
+
+# ================================================================= theme ====
+
+func _style(bg: Color, radius: int = 24, border: Color = C_BORDER, bw: int = 2) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = bg
+	s.set_corner_radius_all(radius)
+	s.border_color = border
+	s.set_border_width_all(bw)
+	s.content_margin_left = 22
+	s.content_margin_right = 22
+	s.content_margin_top = 12
+	s.content_margin_bottom = 12
+	s.anti_aliasing = true
+	return s
+
+
+func _make_theme() -> Theme:
+	var th := Theme.new()
+	th.default_font_size = 32
+	for type in ["Button", "OptionButton", "CheckButton"]:
+		th.set_stylebox("normal", type, _style(Color(1, 1, 1, 0.10), 22))
+		th.set_stylebox("hover", type, _style(Color(1, 1, 1, 0.16), 22))
+		th.set_stylebox("pressed", type, _style(Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.45), 22, C_ACCENT))
+		th.set_stylebox("hover_pressed", type, _style(Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.55), 22, C_ACCENT))
+		th.set_stylebox("disabled", type, _style(Color(1, 1, 1, 0.04), 22))
+		th.set_stylebox("focus", type, StyleBoxEmpty.new())
+		th.set_color("font_color", type, C_TEXT)
+		th.set_color("font_pressed_color", type, Color.WHITE)
+		th.set_color("font_hover_color", type, Color.WHITE)
+		th.set_color("font_disabled_color", type, C_DIM)
+	th.set_stylebox("normal", "LineEdit", _style(Color(0, 0, 0, 0.38), 22))
+	th.set_stylebox("focus", "LineEdit", _style(Color(0, 0, 0, 0.45), 22, C_ACCENT))
+	th.set_color("font_color", "LineEdit", C_TEXT)
+	th.set_color("font_placeholder_color", "LineEdit", C_DIM)
+	th.set_stylebox("panel", "PanelContainer", _style(C_PANEL, 34))
+	th.set_stylebox("panel", "TabContainer", _style(Color(0, 0, 0, 0.18), 22))
+	th.set_stylebox("tab_selected", "TabContainer", _style(Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.5), 18, C_ACCENT))
+	th.set_stylebox("tab_unselected", "TabContainer", _style(Color(1, 1, 1, 0.07), 18))
+	th.set_stylebox("tab_hovered", "TabContainer", _style(Color(1, 1, 1, 0.14), 18))
+	th.set_color("font_selected_color", "TabContainer", Color.WHITE)
+	th.set_color("font_unselected_color", "TabContainer", C_DIM)
+	th.set_font_size("font_size", "TabContainer", 28)
+	th.set_color("font_color", "Label", C_TEXT)
+	th.set_constant("separation", "VBoxContainer", 14)
+	th.set_constant("separation", "HBoxContainer", 12)
+	return th
+
+
+func _lbl(text: String, color: Color = C_TEXT, size: int = 0) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	l.add_theme_color_override("font_color", color)
+	if size > 0:
+		l.add_theme_font_size_override("font_size", size)
+	return l
+
+
+func _btn(text: String, cb: Callable, min_h: int = 84) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(0, min_h)
+	b.pressed.connect(cb)
+	return b
+
+
+func _edit(placeholder: String, text: String = "", secret: bool = false) -> LineEdit:
+	var e := LineEdit.new()
+	e.placeholder_text = placeholder
+	e.text = text
+	e.secret = secret
+	e.custom_minimum_size = Vector2(0, 84)
+	e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return e
+
+
+func _vb() -> VBoxContainer:
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return v
+
+
+func _hb() -> HBoxContainer:
+	var h := HBoxContainer.new()
+	h.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return h
+
+
+func _ignore(c: Control) -> Control:
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return c
+
+
+func _clear_children(c: Node) -> void:
+	for ch in c.get_children():
+		c.remove_child(ch)
+		ch.queue_free()
+
+
+# =================================================================== HUD ====
+
+func _build_hud() -> void:
+	_root = Control.new()
+	_root.theme = _theme
+	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_ignore(_root)
+	add_child(_root)
+
+	_layout = MarginContainer.new()
+	_layout.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_ignore(_layout)
+	for m in ["left", "right"]:
+		_layout.add_theme_constant_override("margin_" + m, 22)
+	_layout.add_theme_constant_override("margin_top", 16)
+	_layout.add_theme_constant_override("margin_bottom", 24)
+	_root.add_child(_layout)
+
+	var col := VBoxContainer.new()
+	_ignore(col)
+	col.add_theme_constant_override("separation", 10)
+	_layout.add_child(col)
+
+	# --- top: status + drawer buttons
+	var top := _hb()
+	_ignore(top)
+	col.add_child(top)
+	_status = _lbl("...", C_TEXT, 30)
+	_status.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	top.add_child(_status)
+	top.add_child(_btn("Chat", func() -> void: open_history(0), 76))
+	top.add_child(_btn("Mind", func() -> void: open_history(1), 76))
+	top.add_child(_btn("Setup", func() -> void: open_settings(0), 76))
+
+	_proactive_chk = CheckButton.new()
+	_proactive_chk.text = "Auto-think (15 s silence)"
+	_proactive_chk.add_theme_font_size_override("font_size", 26)
+	_proactive_chk.toggled.connect(func(on: bool) -> void:
+		if brain != null:
+			brain.set_proactive(on))
+	col.add_child(_proactive_chk)
+
+	# --- model switcher bar
+	var msc := ScrollContainer.new()
+	msc.custom_minimum_size = Vector2(0, 92)
+	msc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	col.add_child(msc)
+	_model_bar = HBoxContainer.new()
+	msc.add_child(_model_bar)
+
+	# --- voice quick switch
+	var vsc := ScrollContainer.new()
+	vsc.custom_minimum_size = Vector2(0, 92)
+	vsc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	col.add_child(vsc)
+	_voice_bar = HBoxContainer.new()
+	vsc.add_child(_voice_bar)
+
+	var spacer := Control.new()
+	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_ignore(spacer)
+	col.add_child(spacer)
+
+	# --- subtitle bubble
+	_subtitle_panel = PanelContainer.new()
+	_subtitle_panel.visible = false
+	col.add_child(_subtitle_panel)
+	_subtitle = _lbl("", C_TEXT, 34)
+	_subtitle_panel.add_child(_subtitle)
+
+	# --- input row
+	var row := _hb()
+	_ignore(row)
+	col.add_child(row)
+	_mic_btn = _btn("Mic", _on_mic_pressed, 100)
+	_mic_btn.custom_minimum_size.x = 130
+	row.add_child(_mic_btn)
+	_input = _edit("Message...")
+	_input.custom_minimum_size.y = 100
+	_input.text_submitted.connect(_on_send)
+	_input.text_changed.connect(func(_t: String) -> void:
+		if brain != null:
+			brain.notify_user_activity())
+	row.add_child(_input)
+	var send := _btn("Send", func() -> void: _on_send(_input.text), 100)
+	send.custom_minimum_size.x = 150
+	row.add_child(send)
+
+
+func _apply_safe_area() -> void:
+	var sa := DisplayServer.get_display_safe_area()
+	var win := DisplayServer.window_get_size()
+	if win.y <= 0:
+		return
+	var sc := get_viewport().get_visible_rect().size.y / float(win.y)
+	_safe_top = int(maxf(0.0, float(sa.position.y)) * sc)
+	_layout.add_theme_constant_override("margin_top", 16 + _safe_top)
+
+
+func _process(_d: float) -> void:
+	if _layout == null:
+		return
+	var pad := 0
+	if _input != null and _input.has_focus():
+		var win_h := DisplayServer.window_get_size().y
+		if win_h > 0:
+			pad = int(DisplayServer.virtual_keyboard_get_height() * (get_viewport().get_visible_rect().size.y / float(win_h)))
+	if pad != _kb_pad:
+		_kb_pad = pad
+		_layout.add_theme_constant_override("margin_bottom", 24 + pad)
+
+
+func toast(msg: String, seconds: float = 3.0) -> void:
+	_toast_id += 1
+	var my := _toast_id
+	_status.text = msg
+	await get_tree().create_timer(seconds).timeout
+	if my == _toast_id:
+		_status.text = _status_base
+
+
+func _set_status(t: String) -> void:
+	_status_base = t
+	_toast_id += 1
+	_status.text = t
+
+
+func _on_thinking(t: bool) -> void:
+	if t:
+		_set_status("Thinking...")
+
+
+func _on_brain_status(t: String) -> void:
+	if t != "":
+		toast(t, 6.0)
+
+
+func _on_busy(text: String) -> void:
+	if text != "":
+		_set_status(text)
+		if _avatar_busy != null:
+			_avatar_busy.text = text
+	else:
+		_set_status("Ready")
+		if _avatar_busy != null:
+			_avatar_busy.text = ""
+
+
+func _on_emotion(e: String) -> void:
+	var persona := tts.get_persona()
+	_set_status("%s - %s" % [persona.name, e])
+
+
+func _on_reply(text: String, _emotion: String) -> void:
+	_subtitle.text = text
+	_subtitle_panel.visible = true
+	_subtitle_panel.modulate.a = 1.0
+
+
+func _fade_subtitle_later() -> void:
+	var t := _subtitle.text
+	await get_tree().create_timer(7.0).timeout
+	if _subtitle.text == t and not tts.is_speaking():
+		var tw := create_tween()
+		tw.tween_property(_subtitle_panel, "modulate:a", 0.0, 0.5)
+		await tw.finished
+		if _subtitle.text == t:
+			_subtitle_panel.visible = false
+
+
+func _on_send(text: String) -> void:
+	var t := text.strip_edges()
+	if t == "":
+		return
+	_input.text = ""
+	_input.release_focus()
+	brain.submit_text(t, "typed")
+
+
+func _on_mic_pressed() -> void:
+	if tts.is_speaking():
+		brain.interrupt_speech("mic")
+	if not _recording:
+		if not tts.start_recording():
+			toast("Allow microphone permission, then tap Mic again.", 4.0)
+			return
+		_recording = true
+		_mic_btn.text = "Stop"
+		_set_status("Listening... tap Stop when done")
+		return
+	_recording = false
+	_mic_btn.text = "Mic"
+	var wav := tts.stop_recording()
+	if not api.whisper_configured():
+		toast("Set the Whisper STT endpoint in Setup > API to use voice input.", 5.0)
+		open_settings(0)
+		return
+	_set_status("Transcribing...")
+	var res: Dictionary = await api.transcribe(wav)
+	if res.ok:
+		brain.submit_text(str(res.text), "voice")
+	else:
+		toast(str(res.error), 5.0)
+
+
+# ============================================================== switchers ====
+
+func _refresh_slots() -> void:
+	if models == null or _model_bar == null:
+		return
+	_clear_children(_model_bar)
+	var cur_id := str(models.current.get("id", ""))
+	for s in models.get_slots():
+		var b := Button.new()
+		b.text = str(s.label) if s.available else "%s (no file)" % s.label
+		b.custom_minimum_size = Vector2(0, 80)
+		b.toggle_mode = true
+		b.button_group = _model_group
+		b.button_pressed = (s.id == cur_id)
+		var sid: String = s.id
+		var avail: bool = s.available
+		b.pressed.connect(func() -> void:
+			if avail:
+				models.equip(sid)
+			else:
+				toast("Put %s.glb in Download and use Setup > Avatar." % sid, 4.0)
+				_refresh_slots.call_deferred()
+				open_settings(2))
+		_model_bar.add_child(b)
+	var imp := _btn("+ Import", func() -> void: open_settings(2), 80)
+	_model_bar.add_child(imp)
+	_rebuild_slot_list()
+
+
+func _build_voice_buttons() -> void:
+	_clear_children(_voice_bar)
+	_preset_btns.clear()
+	for p in TTSAndLipSync.PRESETS:
+		var b := Button.new()
+		b.text = "%s" % p.name
+		b.custom_minimum_size = Vector2(0, 80)
+		b.toggle_mode = true
+		b.button_group = _voice_group
+		var pid: String = p.id
+		b.pressed.connect(func() -> void: tts.select_preset(pid))
+		_voice_bar.add_child(b)
+		_preset_btns[pid] = b
+
+
+func _sync_voice_ui() -> void:
+	if tts == null:
+		return
+	_syncing = true
+	var cur: String = tts.current_preset.id
+	for pid in _preset_btns.keys():
+		(_preset_btns[pid] as Button).button_pressed = (pid == cur)
+	if _sl_pitch != null:
+		_sl_pitch.value = tts.pitch
+		_sl_rate.value = tts.rate
+		_lb_pitch.text = "Pitch %.2f" % tts.pitch
+		_lb_rate.text = "Rate %.2f" % tts.rate
+		_auto_link.button_pressed = bool(api.cfg.get("voice_auto_link", true))
+		_opt_voice.clear()
+		var sel := 0
+		var active := tts.voice_for_preset(tts.current_preset)
+		for i in tts.voices.size():
+			var v: Dictionary = tts.voices[i]
+			_opt_voice.add_item("%s | %s | %s" % [v.name, v.language, v.gender])
+			_opt_voice.set_item_metadata(i, v.id)
+			if v.id == active:
+				sel = i
+		if tts.voices.size() > 0:
+			_opt_voice.select(sel)
+		var hi := 0
+		for v in tts.voices:
+			if str(v.language).begins_with("hi") or str(v.language).begins_with("en-in"):
+				hi += 1
+		if not tts.tts_available:
+			_voice_info.text = "System text-to-speech is not available on this device/build."
+		elif tts.voices.is_empty():
+			_voice_info.text = "No system voices found. Install/enable 'Speech Services by Google' and download hi-IN / en-IN voices in Android Settings > Text-to-speech."
+		else:
+			_voice_info.text = "%d system voices (%d Hindi/Indian-English). Active: %s - %s" % [tts.voices.size(), hi, tts.current_preset.name, tts.current_preset.tone]
+	_syncing = false
+
+
+# ============================================================ drawers ====
+
+func _make_drawer(title: String, on_close: Callable) -> Array:
+	var d := PanelContainer.new()
+	d.set_anchors_preset(Control.PRESET_FULL_RECT)
+	d.offset_left = 20
+	d.offset_right = -20
+	d.offset_top = 150 + _safe_top
+	d.offset_bottom = -20
+	d.visible = false
+	_root.add_child(d)
+	var v := VBoxContainer.new()
+	d.add_child(v)
+	var head := _hb()
+	v.add_child(head)
+	var t := _lbl(title, Color.WHITE, 40)
+	t.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	head.add_child(t)
+	head.add_child(_btn("Close", on_close, 76))
+	return [d, v]
+
+
+func _show_drawer(d: Control) -> void:
+	for other in [_hist_drawer, _set_drawer]:
+		if other != d:
+			other.visible = false
+	d.visible = true
+	d.modulate.a = 0.0
+	var tw := create_tween()
+	tw.tween_property(d, "modulate:a", 1.0, 0.18)
+
+
+func close_drawers() -> void:
+	if _recording_or_drawer_open():
+		_save_api_fields()
+		_hist_drawer.visible = false
+		_set_drawer.visible = false
+		_input.release_focus()
+
+
+func _recording_or_drawer_open() -> bool:
+	return _hist_drawer.visible or _set_drawer.visible
+
+
+func any_drawer_open() -> bool:
+	return _recording_or_drawer_open()
+
+
+func open_history(tab: int = 0) -> void:
+	_hist_tabs.current_tab = tab
+	_refresh_history()
+	_refresh_memory()
+	_show_drawer(_hist_drawer)
+
+
+func open_settings(tab: int = 0) -> void:
+	_set_tabs.current_tab = tab
+	if tab == 2:
+		_rebuild_slot_list()
+	_show_drawer(_set_drawer)
+
+
+# ======================================================= history / memory ====
+
+func _build_history_drawer() -> void:
+	var made := _make_drawer("Chat & Memory", func() -> void: _hist_drawer.visible = false)
+	_hist_drawer = made[0]
+	var v: VBoxContainer = made[1]
+	_hist_tabs = TabContainer.new()
+	_hist_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	v.add_child(_hist_tabs)
+
+	var hp := _vb()
+	hp.name = "History"
+	_hist_tabs.add_child(hp)
+	_hist_search = _edit("Search messages...")
+	_hist_search.text_changed.connect(func(_t: String) -> void: _refresh_history())
+	hp.add_child(_hist_search)
+	var sc := ScrollContainer.new()
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	hp.add_child(sc)
+	_hist_list = _vb()
+	sc.add_child(_hist_list)
+	_clear_btn = _btn("Clear History", _on_clear_history)
+	hp.add_child(_clear_btn)
+
+	var mp := _vb()
+	mp.name = "Memory"
+	_hist_tabs.add_child(mp)
+	mp.add_child(_lbl("Long-term facts she/he remembers about you (long_term_memory.json).", C_DIM, 26))
+	var msc := ScrollContainer.new()
+	msc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	msc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	mp.add_child(msc)
+	_mem_list = _vb()
+	msc.add_child(_mem_list)
+	var addrow := _hb()
+	mp.add_child(addrow)
+	_mem_input = _edit("Add a memory...")
+	_mem_input.text_submitted.connect(func(t: String) -> void: _add_mem(t))
+	addrow.add_child(_mem_input)
+	addrow.add_child(_btn("Add", func() -> void: _add_mem(_mem_input.text), 84))
+	mp.add_child(_btn("Clear All Memory", func() -> void: brain.clear_memory()))
+
+
+func _add_mem(t: String) -> void:
+	if brain.add_memory(t):
+		_mem_input.text = ""
+
+
+func _on_clear_history() -> void:
+	if not _clear_armed:
+		_clear_armed = true
+		_clear_btn.text = "Tap again to confirm"
+		await get_tree().create_timer(3.0).timeout
+		_clear_armed = false
+		_clear_btn.text = "Clear History"
+		return
+	_clear_armed = false
+	_clear_btn.text = "Clear History"
+	brain.clear_history()
+
+
+func _on_history_changed() -> void:
+	if _hist_drawer != null and _hist_drawer.visible:
+		_refresh_history()
+
+
+func _refresh_history() -> void:
+	if brain == null or _hist_list == null:
+		return
+	_clear_children(_hist_list)
+	var q := _hist_search.text.strip_edges().to_lower()
+	var shown: Array = []
+	for e in brain.history:
+		if q == "" or str(e.text).to_lower().contains(q):
+			shown.append(e)
+	if shown.size() > 150:
+		shown = shown.slice(shown.size() - 150)
+	if shown.is_empty():
+		_hist_list.add_child(_lbl("No messages yet." if q == "" else "No match.", C_DIM))
+	for e in shown:
+		_hist_list.add_child(_make_msg_row(e))
+	await get_tree().process_frame
+	var sc := _hist_list.get_parent() as ScrollContainer
+	if sc != null:
+		sc.scroll_vertical = int(sc.get_v_scroll_bar().max_value)
+
+
+func _make_msg_row(e: Dictionary) -> Control:
+	var pc := PanelContainer.new()
+	var role := str(e.role)
+	var tint := Color(0.2, 0.18, 0.34, 0.8)
+	if role == "user":
+		tint = Color(0.16, 0.26, 0.4, 0.8)
+	elif role == "event":
+		tint = Color(0.15, 0.15, 0.18, 0.7)
+	pc.add_theme_stylebox_override("panel", _style(tint, 24, C_BORDER, 1))
+	var v := _vb()
+	pc.add_child(v)
+	var who := "You"
+	if role == "assistant":
+		who = "%s [%s]" % [tts.get_persona().name, str(e.get("emotion", ""))]
+	elif role == "event":
+		who = "Event"
+	v.add_child(_lbl("%s  %s" % [who, str(e.get("time", ""))], C_DIM, 24))
+	v.add_child(_lbl(str(e.text), C_TEXT, 30))
+	if role == "assistant":
+		var txt := str(e.text)
+		v.add_child(_btn("Replay voice", func() -> void: tts.speak(txt), 64))
+	return pc
+
+
+func _refresh_memory() -> void:
+	if brain == null or _mem_list == null:
+		return
+	_clear_children(_mem_list)
+	if brain.memory.is_empty():
+		_mem_list.add_child(_lbl("Nothing remembered yet. Facts you share are saved here automatically.", C_DIM))
+	for i in brain.memory.size():
+		var m: Dictionary = brain.memory[i]
+		var row := _hb()
+		var pc := PanelContainer.new()
+		pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pc.add_theme_stylebox_override("panel", _style(Color(0.18, 0.16, 0.3, 0.7), 22, C_BORDER, 1))
+		pc.add_child(_lbl(str(m.fact), C_TEXT, 28))
+		row.add_child(pc)
+		var idx := i
+		row.add_child(_btn("Del", func() -> void: brain.remove_memory(idx), 76))
+		_mem_list.add_child(row)
+
+
+# ============================================================== settings ====
+
+func _tab_page(tabs: TabContainer, title: String) -> VBoxContainer:
+	var sc := ScrollContainer.new()
+	sc.name = title
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	tabs.add_child(sc)
+	var v := _vb()
+	sc.add_child(v)
+	return v
+
+
+func _build_settings_drawer() -> void:
+	var made := _make_drawer("Settings", func() -> void:
+		_save_api_fields()
+		_set_drawer.visible = false)
+	_set_drawer = made[0]
+	var v: VBoxContainer = made[1]
+	_set_tabs = TabContainer.new()
+	_set_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	v.add_child(_set_tabs)
+	_build_api_tab(_tab_page(_set_tabs, "API"))
+	_build_voice_tab(_tab_page(_set_tabs, "Voice"))
+	_build_avatar_tab(_tab_page(_set_tabs, "Avatar"))
+	_build_male_tab(_tab_page(_set_tabs, "Male 3D"))
+
+
+# ---- API tab -------------------------------------------------------------
+
+func _build_api_tab(v: VBoxContainer) -> void:
+	v.add_child(_lbl("LLM (OpenAI-compatible /v1/chat/completions)", Color.WHITE, 32))
+	var pr := _hb()
+	v.add_child(pr)
+	for pname in PROVIDERS.keys():
+		var url: String = PROVIDERS[pname]
+		pr.add_child(_btn(pname, func() -> void: _f_base.text = url, 70))
+	_f_base = _edit("Base URL, e.g. https://api.groq.com/openai/v1")
+	v.add_child(_f_base)
+	_f_key = _edit("API key", "", true)
+	v.add_child(_f_key)
+	_f_model = _edit("Model name")
+	v.add_child(_f_model)
+	var mr := _hb()
+	v.add_child(mr)
+	_opt_models = OptionButton.new()
+	_opt_models.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_opt_models.custom_minimum_size.y = 84
+	_opt_models.item_selected.connect(func(i: int) -> void: _f_model.text = _opt_models.get_item_text(i))
+	mr.add_child(_opt_models)
+	mr.add_child(_btn("Fetch models", _on_fetch_models, 84))
+	v.add_child(_lbl("Custom HTTP headers", Color.WHITE, 32))
+	_hdr_box = _vb()
+	v.add_child(_hdr_box)
+	v.add_child(_btn("+ Add header", func() -> void: _add_header_row("", ""), 76))
+	v.add_child(_lbl("Sketchfab (male model browser / downloads)", Color.WHITE, 32))
+	_f_sketch = _edit("Sketchfab API token", "", true)
+	v.add_child(_f_sketch)
+	v.add_child(_lbl("Whisper speech-to-text (multipart .wav upload)", Color.WHITE, 32))
+	_f_wurl = _edit("Endpoint, e.g. https://api.groq.com/openai/v1/audio/transcriptions")
+	v.add_child(_f_wurl)
+	_f_wkey = _edit("Whisper API key", "", true)
+	v.add_child(_f_wkey)
+	_f_wmodel = _edit("Whisper model, e.g. whisper-1 / whisper-large-v3")
+	v.add_child(_f_wmodel)
+	v.add_child(_btn("Save settings", func() -> void:
+		_save_api_fields()
+		_api_status.text = "Saved to user://myra_config.json"))
+	_api_status = _lbl("", C_DIM, 26)
+	v.add_child(_api_status)
+
+
+func _add_header_row(k: String, val: String) -> void:
+	var row := _hb()
+	row.set_meta("hdr", true)
+	var ke := _edit("Header", k)
+	var ve := _edit("Value", val)
+	ke.size_flags_stretch_ratio = 0.8
+	row.add_child(ke)
+	row.add_child(ve)
+	row.add_child(_btn("X", func() -> void: _remove_header_row(row), 84))
+	_hdr_box.add_child(row)
+
+
+func _remove_header_row(row: Control) -> void:
+	_hdr_box.remove_child(row)
+	row.queue_free()
+
+
+func _load_api_fields() -> void:
+	_f_base.text = str(api.cfg.base_url)
+	_f_key.text = str(api.cfg.api_key)
+	_f_model.text = str(api.cfg.model)
+	_f_sketch.text = str(api.cfg.sketchfab_key)
+	_f_wurl.text = str(api.cfg.whisper_url)
+	_f_wkey.text = str(api.cfg.whisper_key)
+	_f_wmodel.text = str(api.cfg.whisper_model)
+	_clear_children(_hdr_box)
+	var h: Variant = api.cfg.get("headers", {})
+	if typeof(h) == TYPE_DICTIONARY:
+		for k in h.keys():
+			_add_header_row(str(k), str(h[k]))
+	_f_turl.text = str(api.cfg.custom_tts_url)
+	_f_tkey.text = str(api.cfg.custom_tts_key)
+	_f_tmodel.text = str(api.cfg.custom_tts_model)
+	_f_tvoice.text = str(api.cfg.custom_tts_voice)
+	_custom_chk.button_pressed = bool(api.cfg.custom_tts_enabled)
+
+
+func _save_api_fields() -> void:
+	if api == null or _f_base == null:
+		return
+	api.cfg["base_url"] = _f_base.text.strip_edges()
+	api.cfg["api_key"] = _f_key.text.strip_edges()
+	api.cfg["model"] = _f_model.text.strip_edges()
+	api.cfg["sketchfab_key"] = _f_sketch.text.strip_edges()
+	api.cfg["whisper_url"] = _f_wurl.text.strip_edges()
+	api.cfg["whisper_key"] = _f_wkey.text.strip_edges()
+	api.cfg["whisper_model"] = _f_wmodel.text.strip_edges()
+	var headers := {}
+	for row in _hdr_box.get_children():
+		if row is HBoxContainer and row.get_child_count() >= 2:
+			var k: String = (row.get_child(0) as LineEdit).text.strip_edges()
+			if k != "":
+				headers[k] = (row.get_child(1) as LineEdit).text
+	api.cfg["headers"] = headers
+	api.cfg["custom_tts_url"] = _f_turl.text.strip_edges()
+	api.cfg["custom_tts_key"] = _f_tkey.text.strip_edges()
+	api.cfg["custom_tts_model"] = _f_tmodel.text.strip_edges()
+	api.cfg["custom_tts_voice"] = _f_tvoice.text.strip_edges()
+	api.cfg["custom_tts_enabled"] = _custom_chk.button_pressed
+	api.save_config()
+
+
+func _on_fetch_models() -> void:
+	_save_api_fields()
+	_api_status.text = "Fetching models..."
+	var res: Dictionary = await api.fetch_models()
+	if not res.ok:
+		_api_status.text = str(res.error)
+		return
+	_opt_models.clear()
+	var sel := -1
+	for i in res.models.size():
+		_opt_models.add_item(str(res.models[i]))
+		if str(res.models[i]) == _f_model.text:
+			sel = i
+	if sel >= 0:
+		_opt_models.select(sel)
+	_api_status.text = "%d models available. Pick one from the list." % res.models.size()
+
+
+# ---- Voice tab -----------------------------------------------------------
+
+func _build_voice_tab(v: VBoxContainer) -> void:
+	_voice_info = _lbl("", C_DIM, 26)
+	v.add_child(_voice_info)
+	v.add_child(_lbl("Voice presets (Google Speech Services)", Color.WHITE, 32))
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_child(grid)
+	for p in TTSAndLipSync.PRESETS:
+		var pid: String = p.id
+		var b := _btn("%s\n%s" % [p.label, p.tone], func() -> void: tts.select_preset(pid), 130)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.add_theme_font_size_override("font_size", 26)
+		grid.add_child(b)
+	_auto_link = CheckButton.new()
+	_auto_link.text = "Auto-link voice to model gender"
+	_auto_link.toggled.connect(func(on: bool) -> void:
+		if not _syncing:
+			api.set_value("voice_auto_link", on))
+	v.add_child(_auto_link)
+	_lb_pitch = _lbl("Pitch", C_TEXT, 28)
+	v.add_child(_lb_pitch)
+	_sl_pitch = HSlider.new()
+	_sl_pitch.min_value = 0.5
+	_sl_pitch.max_value = 1.8
+	_sl_pitch.step = 0.01
+	_sl_pitch.custom_minimum_size.y = 60
+	_sl_pitch.value_changed.connect(func(_x: float) -> void: _on_sliders())
+	v.add_child(_sl_pitch)
+	_lb_rate = _lbl("Rate", C_TEXT, 28)
+	v.add_child(_lb_rate)
+	_sl_rate = HSlider.new()
+	_sl_rate.min_value = 0.6
+	_sl_rate.max_value = 1.6
+	_sl_rate.step = 0.01
+	_sl_rate.custom_minimum_size.y = 60
+	_sl_rate.value_changed.connect(func(_x: float) -> void: _on_sliders())
+	v.add_child(_sl_rate)
+	v.add_child(_lbl("System voice for the active preset", Color.WHITE, 30))
+	_opt_voice = OptionButton.new()
+	_opt_voice.custom_minimum_size.y = 84
+	_opt_voice.item_selected.connect(func(i: int) -> void:
+		if not _syncing:
+			tts.set_voice_override(tts.current_preset.id, str(_opt_voice.get_item_metadata(i))))
+	v.add_child(_opt_voice)
+	v.add_child(_btn("Test voice", func() -> void:
+		tts.speak("Hello, main %s hoon. Yeh meri awaaz hai." % tts.current_preset.name)))
+	v.add_child(_lbl("Custom HTTP TTS (optional, OpenAI /audio/speech style)", Color.WHITE, 30))
+	_custom_chk = CheckButton.new()
+	_custom_chk.text = "Use custom HTTP TTS instead of system voices"
+	_custom_chk.add_theme_font_size_override("font_size", 26)
+	v.add_child(_custom_chk)
+	_f_turl = _edit("TTS endpoint URL")
+	_f_tkey = _edit("TTS API key", "", true)
+	_f_tmodel = _edit("TTS model")
+	_f_tvoice = _edit("TTS voice")
+	for f in [_f_turl, _f_tkey, _f_tmodel, _f_tvoice]:
+		v.add_child(f)
+	v.add_child(_btn("Save voice settings", func() -> void:
+		_save_api_fields()
+		toast("Voice settings saved", 2.0)))
+
+
+func _on_sliders() -> void:
+	if _syncing:
+		return
+	_lb_pitch.text = "Pitch %.2f" % _sl_pitch.value
+	_lb_rate.text = "Rate %.2f" % _sl_rate.value
+	tts.set_pitch_rate(_sl_pitch.value, _sl_rate.value)
+
+
+# ---- Avatar tab ----------------------------------------------------------
+
+func _build_avatar_tab(v: VBoxContainer) -> void:
+	_avatar_busy = _lbl("", C_ACCENT, 28)
+	v.add_child(_avatar_busy)
+	v.add_child(_lbl("Models", Color.WHITE, 32))
+	_slot_box = _vb()
+	v.add_child(_slot_box)
+	v.add_child(_lbl("Import a downloaded .glb", Color.WHITE, 32))
+	_import_target = OptionButton.new()
+	_import_target.custom_minimum_size.y = 84
+	for t in ["Save as Female 1 slot", "Save as Female 2 slot", "Save as new Female", "Save as Male"]:
+		_import_target.add_item(t)
+	v.add_child(_import_target)
+	var r := _hb()
+	v.add_child(r)
+	r.add_child(_btn("Pick .glb file", _on_pick_file, 84))
+	r.add_child(_btn("Scan Downloads", _on_scan_downloads, 84))
+	_dl_box = _vb()
+	v.add_child(_dl_box)
+	_flip_chk = CheckButton.new()
+	_flip_chk.text = "Flip facing (model looks away)"
+	_flip_chk.toggled.connect(func(on: bool) -> void:
+		api.set_value("flip_facing", on)
+		models.apply_facing())
+	v.add_child(_flip_chk)
+	_ragdoll_chk = CheckButton.new()
+	_ragdoll_chk.text = "Active ragdoll physics"
+	_ragdoll_chk.toggled.connect(func(on: bool) -> void:
+		api.set_value("ragdoll", on)
+		avatar.set_ragdoll_enabled(on))
+	v.add_child(_ragdoll_chk)
+	var pr := _hb()
+	v.add_child(pr)
+	pr.add_child(_btn("Procedural female", func() -> void: models.equip_fallback("female"), 80))
+	pr.add_child(_btn("Procedural male", func() -> void: models.equip_fallback("male"), 80))
+
+
+func _rebuild_slot_list() -> void:
+	if _slot_box == null or models == null:
+		return
+	_clear_children(_slot_box)
+	for s in models.get_slots():
+		var row := _hb()
+		var tag := "installed" if s.available else "missing"
+		row.add_child(_lbl("%s (%s, %s)" % [s.label, s.gender, tag], C_TEXT, 28))
+		var sid: String = s.id
+		if s.available:
+			row.add_child(_btn("Equip", func() -> void: models.equip(sid), 72))
+		if s.has("source"):
+			var page := models.sketchfab_page(s)
+			row.add_child(_btn("Sketchfab", func() -> void: OS.shell_open(page), 72))
+		_slot_box.add_child(row)
+
+
+func _build_file_dialog() -> void:
+	_fd = FileDialog.new()
+	_fd.theme = _theme
+	_fd.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	_fd.access = FileDialog.ACCESS_FILESYSTEM
+	_fd.use_native_dialog = false
+	_fd.filters = PackedStringArray(["*.glb, *.gltf ; 3D models"])
+	_fd.title = "Pick a .glb / .gltf"
+	_fd.file_selected.connect(_import_path)
+	add_child(_fd)
+
+
+func _on_pick_file() -> void:
+	if OS.get_name() == "Android":
+		OS.request_permissions()
+	_fd.current_dir = models.download_dir()
+	_fd.popup_centered_ratio(0.94)
+
+
+func _on_scan_downloads() -> void:
+	if OS.get_name() == "Android":
+		OS.request_permissions()
+	_clear_children(_dl_box)
+	var found := models.list_downloads()
+	if found.is_empty():
+		_dl_box.add_child(_lbl("No .glb/.gltf found in Downloads (or storage permission not granted).", C_DIM, 26))
+		return
+	for p in found:
+		var path: String = p
+		_dl_box.add_child(_btn(path.get_file(), func() -> void: _import_path(path), 72))
+
+
+func _import_path(path: String) -> void:
+	var target := ["female_1", "female_2", "female_new", "male"][_import_target.selected]
+	var id := await models.import_file(path, target)
+	if id != "":
+		toast("Imported and equipped", 2.5)
+		_clear_children(_dl_box)
+
+
+# ---- Male Sketchfab tab --------------------------------------------------
+
+func _build_male_tab(v: VBoxContainer) -> void:
+	v.add_child(_lbl("Browse Male 3D Models (Sketchfab)", Color.WHITE, 34))
+	v.add_child(_lbl("Downloadable models under %d triangles (safe for 60 FPS). Downloading needs your Sketchfab API token (Setup > API)." % ModelManager.MAX_TRIS, C_DIM, 26))
+	var r := _hb()
+	v.add_child(r)
+	_f_msearch = _edit("Search", "anime boy character rigged")
+	_f_msearch.text_submitted.connect(func(_t: String) -> void: _search_male(false))
+	r.add_child(_f_msearch)
+	r.add_child(_btn("Search", func() -> void: _search_male(false), 84))
+	_male_status = _lbl("", C_DIM, 26)
+	v.add_child(_male_status)
+	_male_results = _vb()
+	v.add_child(_male_results)
+	_male_more = _btn("Load more", func() -> void: _search_male(true))
+	_male_more.visible = false
+	v.add_child(_male_more)
+
+
+func _search_male(more: bool) -> void:
+	_save_api_fields()
+	_male_status.text = "Searching Sketchfab..."
+	var res: Dictionary = await models.sketchfab_search(_f_msearch.text, _male_next if more else "")
+	if not more:
+		_clear_children(_male_results)
+	if not res.ok:
+		_male_status.text = str(res.error)
+		return
+	_male_next = str(res.next)
+	for m in res.models:
+		_male_results.add_child(_make_card(m))
+	_male_more.visible = _male_next != ""
+	_male_status.text = "%d shown" % _male_results.get_child_count()
+
+
+func _make_card(m: Dictionary) -> Control:
+	var pc := PanelContainer.new()
+	pc.add_theme_stylebox_override("panel", _style(Color(0.14, 0.13, 0.26, 0.85), 26, C_BORDER, 1))
+	var hb := HBoxContainer.new()
+	pc.add_child(hb)
+	var tr := TextureRect.new()
+	tr.custom_minimum_size = Vector2(190, 190)
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	hb.add_child(tr)
+	var vb := _vb()
+	hb.add_child(vb)
+	vb.add_child(_lbl(str(m.name), Color.WHITE, 30))
+	vb.add_child(_lbl("%s tris | %s | %s" % [_fmt_int(int(m.faces)), str(m.author), str(m.license)], C_DIM, 24))
+	var b := Button.new()
+	b.text = "Download & Equip .glb"
+	b.custom_minimum_size = Vector2(0, 76)
+	b.add_theme_font_size_override("font_size", 26)
+	vb.add_child(b)
+	b.pressed.connect(func() -> void: _download_male(m, b))
+	_load_thumb(str(m.thumb), tr)
+	return pc
+
+
+func _fmt_int(n: int) -> String:
+	var s := str(n)
+	var out := ""
+	for i in s.length():
+		if i > 0 and (s.length() - i) % 3 == 0:
+			out += ","
+		out += s[i]
+	return out
+
+
+func _load_thumb(url: String, tr: TextureRect) -> void:
+	var tex: Texture2D = await models.sketchfab_thumbnail(url)
+	if tex != null and is_instance_valid(tr):
+		tr.texture = tex
+
+
+func _download_male(m: Dictionary, b: Button) -> void:
+	b.disabled = true
+	b.text = "Downloading..."
+	var res: Dictionary = await models.sketchfab_download(str(m.uid), str(m.name))
+	if is_instance_valid(b):
+		b.disabled = false
+		b.text = "Download & Equip .glb"
+	if res.ok:
+		toast("Male model equipped", 3.0)
+		_set_drawer.visible = false
+	else:
+		_male_status.text = str(res.error)
+		toast(str(res.error), 6.0)

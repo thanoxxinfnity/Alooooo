@@ -1,0 +1,825 @@
+class_name PhysicsAvatarController
+extends Node
+## Procedural + physical avatar motion:
+##  - AnimationTree state machine (Idle_1, Idle_2, Talking, Thinking, Angry, Shy)
+##    drives the `pose_*` parameters below (anti T-pose: arms are re-aimed down)
+##  - spring-damper secondary motion, breathing, blinking, look-at IK
+##  - hybrid active ragdoll: PhysicalBone3D bodies PD-driven toward the pose
+##  - screen poke / push raycasts that apply physical impulses
+
+signal touched(region: String, strength: float, world_pos: Vector3)
+
+const RAGDOLL_BONES := ["Spine", "Chest", "UpperChest", "Neck", "Head", "LeftUpperArm", "RightUpperArm", "LeftForeArm", "RightForeArm"]
+const PHYS_LAYER_BIT := 2        # collision layer value used only for picking
+const KP_LIN := 480.0
+const KD_LIN := 38.0
+const KP_ANG := 380.0
+const KD_ANG := 30.0
+
+const ANIMS := {
+	"Idle_1": {"len": 6.0, "tracks": {
+		"pose_hip_roll": [[0.0, 0.0], [1.5, 0.02], [3.0, 0.0], [4.5, -0.02], [6.0, 0.0]],
+		"pose_hip_yaw": [[0.0, 0.0], [3.0, 0.015], [6.0, 0.0]],
+		"pose_head_roll": [[0.0, 0.0], [2.0, 0.03], [4.0, -0.03], [6.0, 0.0]],
+		"pose_chest_pitch": [[0.0, 0.0], [3.0, 0.015], [6.0, 0.0]],
+		"pose_arm_swing_l": [[0.0, 0.0], [3.0, 0.04], [6.0, 0.0]],
+		"pose_arm_swing_r": [[0.0, 0.0], [3.0, 0.03], [6.0, 0.0]],
+	}},
+	"Idle_2": {"len": 4.5, "tracks": {
+		"pose_hip_roll": [[0.0, 0.0], [1.1, 0.055], [2.25, 0.0], [3.4, -0.055], [4.5, 0.0]],
+		"pose_hip_yaw": [[0.0, 0.0], [1.1, 0.04], [2.25, 0.0], [3.4, -0.04], [4.5, 0.0]],
+		"pose_head_roll": [[0.0, 0.03], [2.25, -0.06], [4.5, 0.03]],
+		"pose_head_yaw": [[0.0, 0.0], [1.1, 0.08], [2.25, 0.0], [3.4, -0.08], [4.5, 0.0]],
+		"pose_head_pitch": [[0.0, -0.03], [2.25, -0.06], [4.5, -0.03]],
+		"pose_arm_swing_l": [[0.0, 0.06], [2.25, 0.14], [4.5, 0.06]],
+		"pose_arm_swing_r": [[0.0, 0.14], [2.25, 0.06], [4.5, 0.14]],
+		"pose_forearm_l": [[0.0, 0.1], [2.25, 0.25], [4.5, 0.1]],
+		"pose_forearm_r": [[0.0, 0.25], [2.25, 0.1], [4.5, 0.25]],
+	}},
+	"Talking": {"len": 2.4, "tracks": {
+		"pose_head_pitch": [[0.0, 0.0], [0.6, 0.05], [1.2, -0.03], [1.8, 0.04], [2.4, 0.0]],
+		"pose_head_yaw": [[0.0, 0.0], [0.6, 0.06], [1.2, -0.02], [1.8, -0.06], [2.4, 0.0]],
+		"pose_head_roll": [[0.0, 0.0], [1.2, 0.04], [2.4, 0.0]],
+		"pose_chest_pitch": [[0.0, 0.0], [1.2, 0.03], [2.4, 0.0]],
+		"pose_arm_swing_l": [[0.0, 0.15], [1.2, 0.38], [2.4, 0.15]],
+		"pose_arm_swing_r": [[0.0, 0.3], [1.2, 0.12], [2.4, 0.3]],
+		"pose_forearm_l": [[0.0, 0.3], [1.2, 0.75], [2.4, 0.3]],
+		"pose_forearm_r": [[0.0, 0.6], [1.2, 0.25], [2.4, 0.6]],
+		"pose_hip_roll": [[0.0, 0.0], [1.2, 0.02], [2.4, 0.0]],
+	}},
+	"Thinking": {"len": 5.0, "tracks": {
+		"pose_head_roll": [[0.0, 0.12], [2.5, 0.16], [5.0, 0.12]],
+		"pose_head_pitch": [[0.0, -0.07], [2.5, -0.1], [5.0, -0.07]],
+		"pose_head_yaw": [[0.0, 0.16], [2.5, 0.1], [5.0, 0.16]],
+		"pose_arm_swing_r": [[0.0, 0.85], [2.5, 0.95], [5.0, 0.85]],
+		"pose_forearm_r": [[0.0, 1.45], [2.5, 1.55], [5.0, 1.45]],
+		"pose_arm_swing_l": [[0.0, 0.1], [5.0, 0.1]],
+		"pose_hip_roll": [[0.0, 0.03], [2.5, 0.0], [5.0, 0.03]],
+	}},
+	"Angry": {"len": 1.2, "tracks": {
+		"pose_head_pitch": [[0.0, 0.14], [0.6, 0.12], [1.2, 0.14]],
+		"pose_head_roll": [[0.0, 0.02], [0.15, -0.02], [0.3, 0.02], [0.45, -0.02], [0.6, 0.02], [0.75, -0.02], [0.9, 0.02], [1.05, -0.02], [1.2, 0.02]],
+		"pose_chest_pitch": [[0.0, -0.06], [1.2, -0.06]],
+		"pose_shoulder_l": [[0.0, 0.14], [1.2, 0.14]],
+		"pose_shoulder_r": [[0.0, 0.14], [1.2, 0.14]],
+		"pose_arm_swing_l": [[0.0, 0.14], [0.6, 0.18], [1.2, 0.14]],
+		"pose_arm_swing_r": [[0.0, 0.14], [0.6, 0.18], [1.2, 0.14]],
+		"pose_forearm_l": [[0.0, 1.0], [1.2, 1.0]],
+		"pose_forearm_r": [[0.0, 1.0], [1.2, 1.0]],
+	}},
+	"Shy": {"len": 5.0, "tracks": {
+		"pose_head_pitch": [[0.0, 0.25], [2.5, 0.3], [5.0, 0.25]],
+		"pose_head_roll": [[0.0, 0.12], [2.5, 0.07], [5.0, 0.12]],
+		"pose_head_yaw": [[0.0, -0.16], [2.5, -0.1], [5.0, -0.16]],
+		"pose_shoulder_l": [[0.0, 0.12], [5.0, 0.12]],
+		"pose_shoulder_r": [[0.0, 0.12], [5.0, 0.12]],
+		"pose_arm_swing_l": [[0.0, 0.28], [2.5, 0.22], [5.0, 0.28]],
+		"pose_arm_swing_r": [[0.0, 0.28], [2.5, 0.22], [5.0, 0.28]],
+		"pose_forearm_l": [[0.0, 1.3], [5.0, 1.3]],
+		"pose_forearm_r": [[0.0, 1.3], [5.0, 1.3]],
+		"pose_hip_roll": [[0.0, 0.0], [1.25, 0.045], [2.5, 0.0], [3.75, -0.045], [5.0, 0.0]],
+	}},
+}
+
+const EMOTION_MORPHS := {
+	"neutral": {},
+	"happy": {"smile": 0.85, "browUp": 0.2},
+	"thinking": {"browUp": 0.35},
+	"angry": {"angry": 0.9, "browDown": 0.8},
+	"shy": {"smile": 0.35, "browUp": 0.25},
+	"surprised": {"surprised": 0.9, "browUp": 0.8},
+}
+const EMOTION_CHANNELS := ["smile", "angry", "sad", "surprised", "browUp", "browDown"]
+
+# ---- pose parameters (animated by the AnimationTree via value tracks) -------
+var pose_hip_roll := 0.0
+var pose_hip_yaw := 0.0
+var pose_chest_pitch := 0.0
+var pose_spine_roll := 0.0
+var pose_head_pitch := 0.0
+var pose_head_yaw := 0.0
+var pose_head_roll := 0.0
+var pose_arm_swing_l := 0.0
+var pose_arm_swing_r := 0.0
+var pose_forearm_l := 0.0
+var pose_forearm_r := 0.0
+var pose_shoulder_l := 0.0
+var pose_shoulder_r := 0.0
+
+var models: ModelManager
+var api: APIClient
+var tts: TTSAndLipSync
+var camera: Camera3D
+
+var emotion := "neutral"
+var speaking := false
+var ragdoll_running := false
+
+var _info: Dictionary = {}
+var _holder: Node3D
+var _skel: Skeleton3D
+var _bone_map: Dictionary = {}
+var _rest: Array = []                 # Transform3D local rest per bone
+var _rest_q: Array = []               # Quaternion local rest per bone
+var _parent: PackedInt32Array = PackedInt32Array()
+var _lax: Dictionary = {}             # bone idx -> [axisX, axisY, axisZ] in bone-local space
+var _arm_base: Dictionary = {}        # bone idx -> Basis (anti T-pose)
+var _a2s := Basis.IDENTITY            # skeleton-space -> avatar-space basis
+var _side: Dictionary = {}            # canonical -> +1/-1 (on +X / -X of avatar)
+var _eye_bones: Array = []
+var _offsets: Dictionary = {}         # bone idx -> Basis (latest frame)
+
+var _player: AnimationPlayer
+var _tree: AnimationTree
+var _state := ""
+var _idle_swap := 8.0
+
+var _sim: PhysicalBoneSimulator3D
+var _pbs: Array = []
+var _proxy: StaticBody3D
+var _ragdoll_cooldown := 0.0
+
+var _sec: Dictionary = {}             # canonical -> {"p": Vector3, "v": Vector3}
+var _prev_hip := 0.0
+var _prev_chest := 0.0
+var _t := 0.0
+var _breath_boost := 0.0
+var _startle := 0.0
+var _blink_t := -1.0
+var _next_blink := 3.0
+var _look_target := Vector3.ZERO
+var _look_hold := 0.0
+var _look := Vector2.ZERO             # yaw, pitch (smoothed)
+var _look_v := Vector2.ZERO
+var _em: Dictionary = {}
+var _temp_emotion := ""
+var _temp_timer := 0.0
+var _sway := Vector2.ZERO             # proxy-only holder sway
+var _sway_v := Vector2.ZERO
+
+
+func _ready() -> void:
+	_build_animation()
+	for c in EMOTION_CHANNELS:
+		_em[c] = 0.0
+	_next_blink = randf_range(2.5, 5.0)
+
+
+func setup(p_models: ModelManager, p_api: APIClient, p_tts: TTSAndLipSync, p_camera: Camera3D) -> void:
+	models = p_models
+	api = p_api
+	tts = p_tts
+	camera = p_camera
+	tts.speech_started.connect(func(_txt: String) -> void: _set_speaking(true))
+	tts.speech_finished.connect(func(_c: bool) -> void: _set_speaking(false))
+	tts.sentence_finished.connect(func() -> void: _breath_boost = 1.0)
+
+
+# ============================================================ animation ====
+
+func _build_animation() -> void:
+	_player = AnimationPlayer.new()
+	_player.name = "AnimationPlayer"
+	add_child(_player)
+	var lib := AnimationLibrary.new()
+	for aname in ANIMS.keys():
+		var spec: Dictionary = ANIMS[aname]
+		var anim := Animation.new()
+		anim.length = float(spec.len)
+		anim.loop_mode = Animation.LOOP_LINEAR
+		for prop in spec.tracks.keys():
+			var ti := anim.add_track(Animation.TYPE_VALUE)
+			anim.track_set_path(ti, NodePath(".:" + str(prop)))
+			anim.track_set_interpolation_type(ti, Animation.INTERPOLATION_CUBIC)
+			for key in spec.tracks[prop]:
+				anim.track_insert_key(ti, float(key[0]), float(key[1]))
+		lib.add_animation(aname, anim)
+	_player.add_animation_library("", lib)
+
+	var sm := AnimationNodeStateMachine.new()
+	for aname in ANIMS.keys():
+		var node := AnimationNodeAnimation.new()
+		node.animation = StringName(aname)
+		sm.add_node(StringName(aname), node)
+	var names: Array = ANIMS.keys()
+	var start := AnimationNodeStateMachineTransition.new()
+	start.xfade_time = 0.0
+	sm.add_transition(&"Start", &"Idle_1", start)
+	for a in names:
+		for b in names:
+			if a == b:
+				continue
+			var tr := AnimationNodeStateMachineTransition.new()
+			tr.xfade_time = 0.4
+			tr.switch_mode = AnimationNodeStateMachineTransition.SWITCH_MODE_IMMEDIATE
+			sm.add_transition(StringName(a), StringName(b), tr)
+	_tree = AnimationTree.new()
+	_tree.name = "AnimationTree"
+	add_child(_tree)
+	_tree.tree_root = sm
+	_tree.anim_player = NodePath("../AnimationPlayer")
+	_tree.active = true
+	var pb: AnimationNodeStateMachinePlayback = _tree.get("parameters/playback")
+	if pb != null:
+		pb.start(&"Idle_1")
+	_state = "Idle_1"
+
+
+func _travel(state: String) -> void:
+	if state == _state or _tree == null:
+		return
+	var pb: AnimationNodeStateMachinePlayback = _tree.get("parameters/playback")
+	if pb == null:
+		return
+	pb.travel(StringName(state))
+	_state = state
+
+
+func _desired_state() -> String:
+	var e := _temp_emotion if _temp_emotion != "" else emotion
+	match e:
+		"thinking":
+			return "Thinking"
+		"angry":
+			return "Angry"
+		"shy":
+			return "Shy"
+		"surprised", "happy":
+			return "Talking" if speaking else "Idle_2"
+		_:
+			if speaking:
+				return "Talking"
+			return "Idle_2" if int(_t / _idle_swap) % 2 == 1 else "Idle_1"
+
+
+func set_emotion(e: String) -> void:
+	if not EMOTION_MORPHS.has(e):
+		e = "neutral"
+	emotion = e
+
+
+func react_temporarily(e: String, seconds: float) -> void:
+	_temp_emotion = e
+	_temp_timer = seconds
+
+
+func _set_speaking(v: bool) -> void:
+	speaking = v
+	if not v:
+		_breath_boost = 1.0
+
+
+# ========================================================= model attach ====
+
+func attach_model(info: Dictionary) -> void:
+	_teardown()
+	_info = info
+	_holder = info.root
+	_skel = info.skeleton
+	_bone_map = info.bone_map
+	_sec.clear()
+	for c in ["Hips", "Spine", "Chest", "UpperChest", "Neck", "Head", "LeftUpperArm", "RightUpperArm"]:
+		_sec[c] = {"p": Vector3.ZERO, "v": Vector3.ZERO}
+	if _skel == null or _bone_map.is_empty() or not _bone_map.has("Head"):
+		_build_proxy()
+		return
+	var n := _skel.get_bone_count()
+	_rest.clear()
+	_rest_q.clear()
+	_parent = PackedInt32Array()
+	for i in n:
+		var r := _skel.get_bone_rest(i)
+		_rest.append(r)
+		_rest_q.append(r.basis.orthonormalized().get_rotation_quaternion())
+		_parent.append(_skel.get_bone_parent(i))
+	_a2s = _holder.global_transform.basis.orthonormalized().inverse() * _skel.global_transform.basis.orthonormalized()
+	_prepare_axes()
+	_compute_arm_bases()
+	_find_eye_bones()
+	_build_ragdoll()
+
+
+func _teardown() -> void:
+	ragdoll_running = false
+	_pbs.clear()
+	_sim = null
+	_proxy = null
+	_rest.clear()
+	_rest_q.clear()
+	_lax.clear()
+	_arm_base.clear()
+	_offsets.clear()
+	_eye_bones.clear()
+	_skel = null
+	_holder = null
+	_sway = Vector2.ZERO
+	_sway_v = Vector2.ZERO
+
+
+## Bone-local rotation axes for avatar-space X/Y/Z, so every pose rotation is
+## expressed in a convention-independent way (works for Mixamo/VRoid/Sketchfab).
+func _prepare_axes() -> void:
+	var s2a_inv := _a2s.inverse()
+	for i in _skel.get_bone_count():
+		var g: Basis = _skel.get_bone_global_rest(i).basis.orthonormalized()
+		_lax[i] = _axes_for(g, s2a_inv)
+
+
+func _axes_for(conj: Basis, s2a_inv: Basis) -> Array:
+	var ci := conj.inverse()
+	return [
+		(ci * (s2a_inv * Vector3.RIGHT)).normalized(),
+		(ci * (s2a_inv * Vector3.UP)).normalized(),
+		(ci * (s2a_inv * Vector3.BACK)).normalized(),
+	]
+
+
+func _rest_global_origin_av(i: int) -> Vector3:
+	return _a2s * _skel.get_bone_global_rest(i).origin
+
+
+func _compute_arm_bases() -> void:
+	var s2a_inv := _a2s.inverse()
+	var hips_x := 0.0
+	if _bone_map.has("Hips"):
+		hips_x = _rest_global_origin_av(_bone_map["Hips"]).x
+	for side_name in ["Left", "Right"]:
+		var ui: int = _bone_map.get(side_name + "UpperArm", -1)
+		var fi: int = _bone_map.get(side_name + "ForeArm", -1)
+		if ui < 0 or fi < 0:
+			continue
+		var pu := _rest_global_origin_av(ui)
+		var pf := _rest_global_origin_av(fi)
+		var sgn := 1.0 if pu.x >= hips_x else -1.0
+		_side[side_name] = sgn
+		var dir_u := (pf - pu).normalized()
+		var target_u := Vector3(sgn * sin(0.2), -cos(0.2), 0.0)
+		var q_u := Quaternion(dir_u, target_u)
+		var ang_u := q_u.get_angle()
+		var axis_u_av := q_u.get_axis()
+		var r_u_s := Basis.IDENTITY
+		if ang_u > 0.004 and axis_u_av.is_finite():
+			var axis_u_s := (s2a_inv * axis_u_av).normalized()
+			var bg_u: Basis = _skel.get_bone_global_rest(ui).basis.orthonormalized()
+			_arm_base[ui] = Basis((bg_u.inverse() * axis_u_s).normalized(), ang_u)
+			r_u_s = Basis(axis_u_s, ang_u)
+		# forearm: slight natural elbow bend, aimed in avatar space
+		var hi: int = _bone_map.get(side_name + "Hand", -1)
+		var bg_f: Basis = _skel.get_bone_global_rest(fi).basis.orthonormalized()
+		var conj_f: Basis = (r_u_s * bg_f).orthonormalized()
+		_lax[fi] = _axes_for(conj_f, s2a_inv)
+		if hi >= 0:
+			var ph := _rest_global_origin_av(hi)
+			var dir_f_av := (_a2s * (r_u_s * (s2a_inv * (ph - pf)))).normalized()
+			var target_f := Vector3(sgn * 0.10, -0.9, 0.42).normalized()
+			var q_f := Quaternion(dir_f_av, target_f)
+			var ang_f := q_f.get_angle()
+			var axis_f_av := q_f.get_axis()
+			if ang_f > 0.004 and axis_f_av.is_finite():
+				var axis_f_s := (s2a_inv * axis_f_av).normalized()
+				_arm_base[fi] = Basis((conj_f.inverse() * axis_f_s).normalized(), ang_f)
+
+
+func _find_eye_bones() -> void:
+	_eye_bones.clear()
+	for i in _skel.get_bone_count():
+		var low := _skel.get_bone_name(i).to_lower()
+		if low.contains("eye") and not (low.contains("brow") or low.contains("lash") or low.contains("lid") or low.contains("blow")):
+			_eye_bones.append(i)
+
+
+# ============================================================== ragdoll ====
+
+func _build_ragdoll() -> void:
+	_pbs.clear()
+	_sim = PhysicalBoneSimulator3D.new()
+	_sim.name = "PhysicalBoneSimulator3D"
+	_skel.add_child(_sim)
+	for canon in RAGDOLL_BONES:
+		if not _bone_map.has(canon):
+			continue
+		var idx: int = _bone_map[canon]
+		var length := 0.12
+		var dir_local := Vector3.UP
+		var child := _first_child(idx)
+		if child >= 0:
+			var co: Vector3 = _skel.get_bone_rest(child).origin
+			if co.length() > 0.001:
+				length = co.length()
+				dir_local = co.normalized()
+		var radius := clampf(length * 0.45, 0.025, 0.09)
+		var pb := PhysicalBone3D.new()
+		pb.name = "PB_" + canon
+		pb.set_meta("canon", canon)
+		pb.joint_type = PhysicalBone3D.JOINT_TYPE_CONE
+		pb.mass = 1.0
+		pb.gravity_scale = 0.0
+		pb.linear_damp = 4.0
+		pb.angular_damp = 4.0
+		pb.collision_layer = PHYS_LAYER_BIT
+		pb.collision_mask = 0
+		var shape := CapsuleShape3D.new()
+		shape.radius = radius
+		shape.height = maxf(length, radius * 2.2)
+		var cs := CollisionShape3D.new()
+		cs.shape = shape
+		var q := Quaternion(Vector3.UP, dir_local) if absf(dir_local.dot(Vector3.UP)) < 0.999 else (Quaternion.IDENTITY if dir_local.y > 0.0 else Quaternion(Vector3.RIGHT, PI))
+		cs.transform = Transform3D(Basis(q), dir_local * length * 0.5)
+		pb.add_child(cs)
+		_sim.add_child(pb)
+		pb.bone_name = _skel.get_bone_name(idx)
+		pb.set("joint_constraints/swing_span", 35.0)
+		pb.set("joint_constraints/twist_span", 25.0)
+		_pbs.append({"pb": pb, "idx": idx, "canon": canon})
+	# the processing order of arms/spine needs the lax axes for forearms etc. (done)
+	_start_ragdoll_deferred()
+
+
+func _first_child(idx: int) -> int:
+	var best := -1
+	for i in _skel.get_bone_count():
+		if _skel.get_bone_parent(i) == idx:
+			var name_c := ModelManager.canonical_bone(_skel.get_bone_name(i))
+			if best < 0 or name_c != "":
+				best = i
+				if name_c != "":
+					break
+	return best
+
+
+func _start_ragdoll_deferred() -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	set_ragdoll_enabled(bool(api.cfg.get("ragdoll", true)))
+
+
+func set_ragdoll_enabled(on: bool) -> void:
+	if _sim == null or _pbs.is_empty():
+		ragdoll_running = false
+		return
+	if on and not ragdoll_running:
+		var names: Array[StringName] = []
+		for e in _pbs:
+			names.append(StringName(e.pb.bone_name))
+		_sim.physical_bones_start_simulation(names)
+		ragdoll_running = true
+	elif not on and ragdoll_running:
+		_sim.physical_bones_stop_simulation()
+		ragdoll_running = false
+
+
+func _build_proxy() -> void:
+	# Models without a mappable humanoid skeleton still get touch + sway.
+	_proxy = StaticBody3D.new()
+	_proxy.collision_layer = PHYS_LAYER_BIT
+	_proxy.collision_mask = 0
+	var h: float = float(_info.get("height", 1.65))
+	var shape := CapsuleShape3D.new()
+	shape.radius = h * 0.17
+	shape.height = h * 0.95
+	var cs := CollisionShape3D.new()
+	cs.shape = shape
+	cs.position = Vector3(0, h * 0.5, 0)
+	_proxy.add_child(cs)
+	_holder.get_parent().add_child(_proxy)
+
+
+func _target_skel(i: int, memo: Dictionary) -> Transform3D:
+	if memo.has(i):
+		return memo[i]
+	var local: Transform3D = _rest[i]
+	if _offsets.has(i):
+		local = Transform3D(local.basis * (_offsets[i] as Basis), local.origin)
+	var p := _parent[i]
+	var g: Transform3D = local if p < 0 else _target_skel(p, memo) * local
+	memo[i] = g
+	return g
+
+
+func _physics_process(delta: float) -> void:
+	_ragdoll_cooldown = maxf(0.0, _ragdoll_cooldown - delta)
+	if not ragdoll_running or _skel == null or _pbs.is_empty():
+		return
+	var memo := {}
+	var sk_xf := _skel.global_transform
+	for e in _pbs:
+		var pb: PhysicalBone3D = e.pb
+		if not is_instance_valid(pb):
+			continue
+		var tgt: Transform3D = sk_xf * _target_skel(e.idx, memo)
+		var cur := pb.global_transform
+		var pe := tgt.origin - cur.origin
+		if pe.length() > 0.6 and _ragdoll_cooldown <= 0.0:
+			_reset_ragdoll()
+			return
+		var lv := pb.linear_velocity
+		lv += (pe * KP_LIN - lv * KD_LIN) * delta
+		pb.linear_velocity = lv.limit_length(5.0)
+		var qe := (tgt.basis.orthonormalized() * cur.basis.orthonormalized().inverse()).get_rotation_quaternion()
+		if qe.w < 0.0:
+			qe = -qe
+		var ang := 2.0 * acos(clampf(qe.w, -1.0, 1.0))
+		var sn := sqrt(maxf(0.0, 1.0 - qe.w * qe.w))
+		var axis := Vector3(qe.x, qe.y, qe.z) / sn if sn > 0.0001 else Vector3.ZERO
+		var av := pb.angular_velocity
+		av += (axis * ang * KP_ANG - av * KD_ANG) * delta
+		pb.angular_velocity = av.limit_length(12.0)
+
+
+func _reset_ragdoll() -> void:
+	_ragdoll_cooldown = 1.0
+	if _sim == null:
+		return
+	_sim.physical_bones_stop_simulation()
+	ragdoll_running = false
+	await get_tree().process_frame
+	if _sim != null:
+		set_ragdoll_enabled(bool(api.cfg.get("ragdoll", true)))
+
+
+# ======================================================= touch / poke ====
+
+func _ray(cam: Camera3D, screen_pos: Vector2) -> Dictionary:
+	var from := cam.project_ray_origin(screen_pos)
+	var dir := cam.project_ray_normal(screen_pos)
+	var q := PhysicsRayQueryParameters3D.create(from, from + dir * 30.0, PHYS_LAYER_BIT)
+	q.collide_with_bodies = true
+	q.collide_with_areas = false
+	var space := cam.get_world_3d().direct_space_state
+	var hit := space.intersect_ray(q)
+	if not hit.is_empty():
+		hit["ray_dir"] = dir
+	return hit
+
+
+func pick(cam: Camera3D, screen_pos: Vector2) -> bool:
+	return not _ray(cam, screen_pos).is_empty()
+
+
+## swipe: screen-space drag delta (px). Returns the hit info or {}.
+func poke_screen(cam: Camera3D, screen_pos: Vector2, swipe: Vector2, strength: float, notify: bool = true) -> Dictionary:
+	var hit := _ray(cam, screen_pos)
+	if hit.is_empty():
+		return {}
+	var dir: Vector3 = hit.ray_dir
+	if swipe.length() > 1.0:
+		var cb := cam.global_transform.basis
+		dir = (cb.x * swipe.x - cb.y * swipe.y).normalized()
+	var canon := "Spine"
+	var collider: Object = hit.collider
+	if collider is PhysicalBone3D and collider.has_meta("canon"):
+		canon = str(collider.get_meta("canon"))
+	var pos: Vector3 = hit.position
+	_apply_impulse(canon, pos, dir, strength)
+	_startle = clampf(_startle + 0.5 * strength, 0.0, 1.5)
+	var region := _region_name(canon, pos, hit.get("normal", Vector3.BACK), collider)
+	if notify:
+		touched.emit(region, strength, pos)
+	return {"region": region, "bone": canon, "position": pos}
+
+
+func _apply_impulse(canon: String, pos: Vector3, dir: Vector3, strength: float) -> void:
+	if ragdoll_running and not _pbs.is_empty():
+		for e in _pbs:
+			var pb: PhysicalBone3D = e.pb
+			if not is_instance_valid(pb):
+				continue
+			var d := pb.global_position.distance_to(pos)
+			var w := 1.0 if e.canon == canon else exp(-d / 0.45) * 0.45
+			if w < 0.05:
+				continue
+			pb.apply_central_impulse(dir * strength * 1.6 * w * pb.mass)
+			var r := pos - pb.global_position
+			pb.angular_velocity += r.cross(dir) * strength * 14.0 * w
+		return
+	if _proxy != null:
+		var dl := _holder.global_transform.basis.orthonormalized().inverse() * dir
+		_sway_v += Vector2(dl.z * strength * 3.0, -dl.x * strength * 3.0)
+		return
+	var dloc := _holder.global_transform.basis.orthonormalized().inverse() * dir
+	for key in _sec.keys():
+		var w2 := 1.0 if key == canon else 0.45
+		var s: Dictionary = _sec[key]
+		s.v += Vector3(dloc.z * 5.0, dloc.x * 2.0, -dloc.x * 5.0) * strength * w2
+
+
+func _region_name(canon: String, pos: Vector3, _normal: Vector3, _collider: Object) -> String:
+	var local := _holder.to_local(pos) if _holder != null else Vector3.ZERO
+	var front := local.z > 0.0
+	match canon:
+		"Head":
+			return "face" if front else "back of the head"
+		"Neck":
+			return "neck"
+		"Spine":
+			return "stomach" if front else "lower back"
+		"Chest":
+			return "chest" if front else "back"
+		"UpperChest":
+			return "upper chest" if front else "upper back"
+		"LeftUpperArm":
+			return "left upper arm"
+		"RightUpperArm":
+			return "right upper arm"
+		"LeftForeArm":
+			return "left forearm"
+		"RightForeArm":
+			return "right forearm"
+		_:
+			if _proxy != null and _holder != null:
+				var f: float = local.y / maxf(0.5, float(_info.get("height", 1.65)))
+				if f > 0.85:
+					return "head"
+				if f > 0.7:
+					return "shoulder"
+				if f > 0.5:
+					return "chest" if front else "back"
+				return "waist"
+			return "body"
+
+
+func set_look_target_screen(cam: Camera3D, screen_pos: Vector2) -> void:
+	var d := 2.4
+	if _holder != null:
+		d = maxf(1.0, cam.global_position.distance_to(_holder.global_position))
+	_look_target = cam.project_position(screen_pos, d * 0.9)
+	_look_hold = 3.0
+
+
+# ============================================================== per frame ====
+
+func _spring(x: float, v: float, target: float, k: float, c: float, dt: float) -> Vector2:
+	v += (k * (target - x) - c * v) * dt
+	x += v * dt
+	return Vector2(x, v)
+
+
+func _process(delta: float) -> void:
+	delta = minf(delta, 0.05)
+	_t += delta
+	_breath_boost = maxf(0.0, _breath_boost - delta * 0.6)
+	_startle = maxf(0.0, _startle - delta * 1.4)
+	if _temp_timer > 0.0:
+		_temp_timer -= delta
+		if _temp_timer <= 0.0:
+			_temp_emotion = ""
+	_travel(_desired_state())
+	_update_face(delta)
+	if _holder == null:
+		return
+	if _proxy != null:
+		_update_proxy(delta)
+		return
+	if _skel == null or _rest.is_empty():
+		return
+	_update_look(delta)
+	_update_secondary(delta)
+	_compose_offsets()
+	if not ragdoll_running:
+		_apply_pose_all()
+	else:
+		_apply_pose_nonphysical()
+
+
+func _update_proxy(delta: float) -> void:
+	var ax := _spring(_sway.x, _sway_v.x, 0.0, 70.0, 7.0, delta)
+	var ay := _spring(_sway.y, _sway_v.y, 0.0, 70.0, 7.0, delta)
+	_sway = Vector2(ax.x, ay.x)
+	_sway_v = Vector2(ax.y, ay.y)
+	var breathe := sin(_t * TAU * 0.22) * 0.008
+	_holder.rotation = Vector3(_sway.x, _holder.rotation.y, _sway.y + breathe)
+
+
+func _update_face(delta: float) -> void:
+	if models == null:
+		return
+	# emotion blend-shapes
+	var e := _temp_emotion if _temp_emotion != "" else emotion
+	var want: Dictionary = EMOTION_MORPHS.get(e, {})
+	for c in EMOTION_CHANNELS:
+		var tgt := float(want.get(c, 0.0))
+		_em[c] = lerpf(float(_em[c]), tgt, clampf(delta * 6.0, 0.0, 1.0))
+		models.set_morph(c, float(_em[c]))
+	# blinking every 2.5 - 5.0 s
+	_next_blink -= delta
+	if _blink_t < 0.0 and _next_blink <= 0.0:
+		_blink_t = 0.0
+		_next_blink = randf_range(2.5, 5.0)
+	var blink := 0.0
+	if _blink_t >= 0.0:
+		_blink_t += delta / 0.16
+		blink = sin(clampf(_blink_t, 0.0, 1.0) * PI)
+		if _blink_t >= 1.0:
+			_blink_t = -1.0
+	var half := 0.0
+	if e == "shy" or e == "happy":
+		half = 0.18
+	var b := maxf(blink, half)
+	models.set_morph("eyeBlinkLeft", b)
+	models.set_morph("eyeBlinkRight", b)
+
+
+func _update_look(delta: float) -> void:
+	_look_hold = maxf(0.0, _look_hold - delta)
+	var target_world := _look_target
+	if _look_hold <= 0.0 and camera != null:
+		target_world = camera.global_position + Vector3(sin(_t * 0.37) * 0.25, cos(_t * 0.29) * 0.12, 0.0)
+	var head_idx: int = _bone_map.get("Head", -1)
+	if head_idx < 0:
+		return
+	var head_w := _skel.global_transform * _skel.get_bone_global_rest(head_idx).origin
+	var d := _holder.global_transform.affine_inverse() * target_world - _holder.global_transform.affine_inverse() * head_w
+	var yaw := clampf(atan2(d.x, d.z), -0.9, 0.9)
+	var pitch := clampf(atan2(-d.y, Vector2(d.x, d.z).length()), -0.5, 0.5)
+	if d.z < 0.0:
+		yaw = 0.0
+	var sy := _spring(_look.x, _look_v.x, yaw, 90.0, 17.0, delta)
+	var sp := _spring(_look.y, _look_v.y, pitch, 90.0, 17.0, delta)
+	_look = Vector2(sy.x, sp.x)
+	_look_v = Vector2(sy.y, sp.y)
+
+
+func _update_secondary(delta: float) -> void:
+	# inertia: head/neck lag behind hip roll / chest pitch velocity
+	var hv := (pose_hip_roll - _prev_hip) / maxf(delta, 0.0001)
+	var cv := (pose_chest_pitch - _prev_chest) / maxf(delta, 0.0001)
+	_prev_hip = pose_hip_roll
+	_prev_chest = pose_chest_pitch
+	for key in _sec.keys():
+		var s: Dictionary = _sec[key]
+		if key == "Head" or key == "Neck":
+			s.v += Vector3(-cv * 0.6, 0.0, -hv * 0.8) * delta * 6.0
+		var p: Vector3 = s.p
+		var v: Vector3 = s.v
+		v += (-60.0 * p - 7.0 * v) * delta
+		p += v * delta
+		s.p = p.limit_length(0.6)
+		s.v = v.limit_length(8.0)
+
+
+func _rot_add(canon_or_idx: Variant, rx: float, ry: float, rz: float) -> void:
+	var idx: int = canon_or_idx if typeof(canon_or_idx) == TYPE_INT else int(_bone_map.get(canon_or_idx, -1))
+	if idx < 0 or not _lax.has(idx):
+		return
+	var ax: Array = _lax[idx]
+	var b: Basis = _offsets.get(idx, Basis.IDENTITY)
+	if absf(rz) > 0.00001:
+		b = Basis(ax[2], rz) * b
+	if absf(ry) > 0.00001:
+		b = Basis(ax[1], ry) * b
+	if absf(rx) > 0.00001:
+		b = Basis(ax[0], rx) * b
+	_offsets[idx] = b
+
+
+func _sec_p(canon: String) -> Vector3:
+	return (_sec[canon].p as Vector3) if _sec.has(canon) else Vector3.ZERO
+
+
+func _compose_offsets() -> void:
+	_offsets.clear()
+	for k in _arm_base.keys():
+		_offsets[k] = _arm_base[k]
+	var amp := 1.0 + (0.45 if speaking else 0.0) + _breath_boost * 0.9
+	var breath := sin(_t * TAU * 0.24) * 0.5 + 0.5
+	var chest_b := -0.022 * breath * amp
+	var st := _startle
+	var ls := float(_side.get("Left", 1.0))
+	var rs := float(_side.get("Right", -1.0))
+
+	_rot_add("Hips", _sec_p("Hips").x, pose_hip_yaw + _sec_p("Hips").y, pose_hip_roll + _sec_p("Hips").z)
+	_rot_add("Spine", 0.4 * pose_chest_pitch + chest_b * 0.4 - st * 0.12 + _sec_p("Spine").x, _sec_p("Spine").y, pose_spine_roll * 0.5 + _sec_p("Spine").z - pose_hip_roll * 0.6)
+	_rot_add("Chest", 0.6 * pose_chest_pitch + chest_b * 0.6 - st * 0.1 + _sec_p("Chest").x, _sec_p("Chest").y, pose_spine_roll * 0.5 + _sec_p("Chest").z - pose_hip_roll * 0.3)
+	_rot_add("UpperChest", chest_b * 0.5 - st * 0.08 + _sec_p("UpperChest").x, _sec_p("UpperChest").y, _sec_p("UpperChest").z)
+	# head + neck: animation pose + look-at IK + springs
+	var yaw := pose_head_yaw + _look.x
+	var pitch := pose_head_pitch + _look.y - st * 0.22
+	_rot_add("Neck", pitch * 0.4 + _sec_p("Neck").x, yaw * 0.4 + _sec_p("Neck").y, pose_head_roll * 0.4 + _sec_p("Neck").z)
+	_rot_add("Head", pitch * 0.6 + _sec_p("Head").x, yaw * 0.6 + _sec_p("Head").y, pose_head_roll * 0.6 + _sec_p("Head").z)
+	for ei in _eye_bones:
+		_rot_add(ei, _look.y * 0.5, _look.x * 0.5, 0.0)
+	# shoulders (raise = rotate about Z, sign by side)
+	_rot_add("LeftShoulder", 0.0, 0.0, ls * (pose_shoulder_l + st * 0.15 + breath * 0.01))
+	_rot_add("RightShoulder", 0.0, 0.0, rs * (pose_shoulder_r + st * 0.15 + breath * 0.01))
+	# arms: swing forward = negative rotation about X
+	_rot_add("LeftUpperArm", -(pose_arm_swing_l + st * 0.1) + _sec_p("LeftUpperArm").x, 0.0, _sec_p("LeftUpperArm").z)
+	_rot_add("RightUpperArm", -(pose_arm_swing_r + st * 0.1) + _sec_p("RightUpperArm").x, 0.0, _sec_p("RightUpperArm").z)
+	_rot_add("LeftForeArm", -pose_forearm_l, 0.0, 0.0)
+	_rot_add("RightForeArm", -pose_forearm_r, 0.0, 0.0)
+
+
+func _apply_pose_all() -> void:
+	for idx in _offsets.keys():
+		var off: Basis = _offsets[idx]
+		_skel.set_bone_pose_rotation(idx, (_rest_q[idx] as Quaternion) * off.get_rotation_quaternion())
+
+
+func _apply_pose_nonphysical() -> void:
+	var physical := {}
+	for e in _pbs:
+		physical[e.idx] = true
+	for idx in _offsets.keys():
+		if physical.has(idx):
+			continue
+		var off: Basis = _offsets[idx]
+		_skel.set_bone_pose_rotation(idx, (_rest_q[idx] as Quaternion) * off.get_rotation_quaternion())

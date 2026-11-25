@@ -1,0 +1,86 @@
+[gd_scene load_steps=15 format=3]
+
+[ext_resource type="Script" path="res://scripts/Main.gd" id="1_main"]
+[ext_resource type="Script" path="res://scripts/APIClient.gd" id="2_api"]
+[ext_resource type="Script" path="res://scripts/AndroidActions.gd" id="3_act"]
+[ext_resource type="Script" path="res://scripts/ModelManager.gd" id="4_mod"]
+[ext_resource type="Script" path="res://scripts/PhysicsAvatarController.gd" id="5_phys"]
+[ext_resource type="Script" path="res://scripts/TTSAndLipSync.gd" id="6_tts"]
+[ext_resource type="Script" path="res://scripts/BrainManager.gd" id="7_brain"]
+[ext_resource type="Script" path="res://scripts/HistoryAndSettingsUI.gd" id="8_ui"]
+
+[sub_resource type="ProceduralSkyMaterial" id="sky_mat"]
+sky_top_color = Color(0.09, 0.1, 0.24, 1)
+sky_horizon_color = Color(0.42, 0.34, 0.55, 1)
+ground_bottom_color = Color(0.06, 0.05, 0.1, 1)
+ground_horizon_color = Color(0.42, 0.34, 0.55, 1)
+
+[sub_resource type="Sky" id="sky_res"]
+sky_material = SubResource("sky_mat")
+
+[sub_resource type="Environment" id="env"]
+background_mode = 2
+sky = SubResource("sky_res")
+ambient_light_source = 3
+ambient_light_energy = 0.75
+tonemap_mode = 2
+
+[sub_resource type="CylinderMesh" id="floor_mesh"]
+top_radius = 1.5
+bottom_radius = 1.5
+height = 0.04
+radial_segments = 48
+rings = 1
+
+[sub_resource type="StandardMaterial3D" id="floor_mat"]
+albedo_color = Color(0.13, 0.11, 0.2, 1)
+roughness = 0.85
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1_main")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("env")
+
+[node name="KeyLight" type="DirectionalLight3D" parent="."]
+
+[node name="FillLight" type="DirectionalLight3D" parent="."]
+
+[node name="RimLight" type="DirectionalLight3D" parent="."]
+
+[node name="Floor" type="MeshInstance3D" parent="."]
+mesh = SubResource("floor_mesh")
+surface_material_override/0 = SubResource("floor_mat")
+
+[node name="CameraRig" type="Node3D" parent="."]
+
+[node name="Camera3D" type="Camera3D" parent="CameraRig"]
+current = true
+fov = 40.0
+near = 0.05
+far = 60.0
+
+[node name="AvatarRoot" type="Node3D" parent="."]
+
+[node name="Systems" type="Node" parent="."]
+
+[node name="APIClient" type="Node" parent="Systems"]
+script = ExtResource("2_api")
+
+[node name="AndroidActions" type="Node" parent="Systems"]
+script = ExtResource("3_act")
+
+[node name="ModelManager" type="Node" parent="Systems"]
+script = ExtResource("4_mod")
+
+[node name="PhysicsAvatarController" type="Node" parent="Systems"]
+script = ExtResource("5_phys")
+
+[node name="TTSAndLipSync" type="Node" parent="Systems"]
+script = ExtResource("6_tts")
+
+[node name="BrainManager" type="Node" parent="Systems"]
+script = ExtResource("7_brain")
+
+[node name="UI" type="CanvasLayer" parent="."]
+script = ExtResource("8_ui")
