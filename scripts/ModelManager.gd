@@ -34,7 +34,8 @@ const BONE_BASE := {
 	"shoulder": "Shoulder", "clavicle": "Shoulder",
 	"upperarm": "UpperArm", "arm": "UpperArm",
 	"forearm": "ForeArm", "lowerarm": "ForeArm",
-	"hand": "Hand",
+	"hand": "Hand", "elbow": "ForeArm", "wrist": "Hand", "jaw": "Jaw", "chin": "Jaw", "face": "Head",
+	"spine001": "Spine", "spine002": "Chest", "spine003": "UpperChest", "spine004": "Neck",
 	"upleg": "UpperLeg", "upperleg": "UpperLeg", "thigh": "UpperLeg",
 	"leg": "LowerLeg", "lowerleg": "LowerLeg", "calf": "LowerLeg", "shin": "LowerLeg",
 	"foot": "Foot",
@@ -55,18 +56,18 @@ const BONE_PREFIXES := ["mixamorig:", "mixamorig_", "mixamorig", "bip001 ", "bip
 # --- universal blendshape names (normalised: lowercase, no _ - . : space) ---
 const MORPH_ALIASES := {
 	"jawOpen": ["jawopen", "mouthopen", "openmouth", "jawdown"],
-	"aa": ["aa", "a", "fclmtha", "visemeaa", "vrcvaa", "mouthaa", "あ"],
-	"oh": ["oh", "o", "fclmtho", "visemeo", "vrcvoh", "mouthoh", "お"],
-	"ee": ["ee", "e", "i", "fclmthi", "fclmthe", "visemee", "visemei", "vrcvih", "mouthee", "い", "え"],
-	"mouthFunnel": ["mouthfunnel", "u", "fclmthu", "visemeu", "mouthpucker", "mouthu", "う"],
-	"eyeBlinkLeft": ["eyeblinkleft", "blinkl", "blinkleft", "fcleyeclosel", "eyecloseleft", "winkleft", "ウィンク", "blink", "fcleyeclose", "まばたき", "eyesclosed"],
-	"eyeBlinkRight": ["eyeblinkright", "blinkr", "blinkright", "fcleyecloser", "eyecloseright", "winkright", "ウィンク右", "blink", "fcleyeclose", "まばたき", "eyesclosed"],
-	"smile": ["smile", "joy", "fclalljoy", "mouthsmile", "mouthsmileleft", "mouthsmileright", "happy", "fun", "fclallfun", "笑い", "にこり"],
-	"angry": ["angry", "fclallangry", "怒り", "anger"],
-	"sad": ["sad", "sorrow", "fclallsorrow", "困る", "mouthfrownleft", "mouthfrownright"],
-	"surprised": ["surprised", "fclallsurprised", "びっくり", "eyewideleft", "eyewideright"],
-	"browUp": ["browup", "browinnerup", "browouterupleft", "browouterupright", "上"],
-	"browDown": ["browdown", "browdownleft", "browdownright", "fclbrodown", "下"],
+	"aa": ["aa", "a", "fclmtha", "visemeaa", "vrcvaa", "mouthaa", "あ", "moutha", "mouthanoteeth", "lipsync01"],
+	"oh": ["oh", "o", "fclmtho", "visemeo", "vrcvoh", "mouthoh", "お", "moutho", "mouthshout"],
+	"ee": ["ee", "e", "i", "fclmthi", "fclmthe", "visemee", "visemei", "vrcvih", "mouthee", "い", "え", "mouthe", "mouthi", "mouthwide"],
+	"mouthFunnel": ["mouthfunnel", "u", "fclmthu", "visemeu", "mouthpucker", "mouthu", "う", "mouthkiss", "mouthnarrow"],
+	"eyeBlinkLeft": ["eyeblinkleft", "blinkl", "blinkleft", "fcleyeclosel", "eyecloseleft", "winkleft", "ウィンク", "eyeclosel", "blink", "fcleyeclose", "まばたき", "eyesclosed"],
+	"eyeBlinkRight": ["eyeblinkright", "blinkr", "blinkright", "fcleyecloser", "eyecloseright", "winkright", "ウィンク右", "eyecloser", "blink", "fcleyeclose", "まばたき", "eyesclosed"],
+	"smile": ["smile", "joy", "fclalljoy", "mouthsmile", "mouthsmileleft", "mouthsmileright", "happy", "fun", "fclallfun", "笑い", "にこり", "mouthhappy", "mouthgrin", "mouthlaugh"],
+	"angry": ["angry", "fclallangry", "怒り", "anger", "mouthangry", "eyeanger", "eyebrowsangry"],
+	"sad": ["sad", "sorrow", "fclallsorrow", "困る", "mouthfrownleft", "mouthfrownright", "mouthsad", "eyebrowssad"],
+	"surprised": ["surprised", "fclallsurprised", "びっくり", "eyewideleft", "eyewideright", "eyesurprise", "eyebrowssurprise"],
+	"browUp": ["browup", "browinnerup", "browouterupleft", "browouterupright", "上", "eyebrowsup", "eyebrowshalfupl", "eyebrowshalfupr"],
+	"browDown": ["browdown", "browdownleft", "browdownright", "fclbrodown", "下", "eyebrowsdown"],
 }
 
 var api: APIClient
@@ -79,6 +80,12 @@ var _morphs: Dictionary = {}       # canonical -> Array[[MeshInstance3D, idx]]
 var _morph_last: Dictionary = {}
 var _fb: Dictionary = {}            # fallback face nodes
 var _fb_state: Dictionary = {}
+const VIS := ["jawOpen", "aa", "oh", "ee", "mouthFunnel"]
+var _ov: Node3D = null
+var _ov_mesh: MeshInstance3D = null
+var _ov_inv := Transform3D.IDENTITY
+var _ov_mouth := Vector3.ZERO
+var _ov_h := 1.65
 
 
 func setup(p_api: APIClient, p_avatar_root: Node3D) -> void:
@@ -287,6 +294,7 @@ func _install(root: Node3D, slot: Dictionary) -> void:
 	info["height"] = height
 	info["fallback"] = false
 	current = info
+	_setup_mouth_overlay(info)
 	api.set_value("active_model", slot.id)
 	apply_facing()
 	model_equipped.emit(info)
@@ -300,6 +308,8 @@ func _clear_current() -> void:
 	_morph_last.clear()
 	_fb.clear()
 	_fb_state.clear()
+	_ov = null
+	_ov_mesh = null
 
 
 func apply_facing() -> void:
@@ -356,7 +366,40 @@ func _analyze(holder: Node3D, root: Node3D) -> Dictionary:
 	var meshes: Array = []
 	_find_nodes(root, "MeshInstance3D", meshes)
 	_collect_morphs(meshes)
-	return {"root": holder, "model": root, "skeleton": skel, "bone_map": bone_map, "meshes": meshes}
+	var info := {"root": holder, "model": root, "skeleton": skel, "bone_map": bone_map, "meshes": meshes}
+	if skel == null or not bone_map.has("Head"):
+		var pv := _make_head_pivot(holder, meshes)
+		if pv != null:
+			info["head_pivot"] = pv
+	return info
+
+
+## Rig-less models (e.g. separate Head/Hair/Eyes meshes): build a pivot so the
+## head can nod / look-at / talk like a bone would.
+func _make_head_pivot(holder: Node3D, meshes: Array) -> Node3D:
+	var head_mi: MeshInstance3D = null
+	for mi in meshes:
+		var n := str((mi as Node).name).to_lower()
+		if n.contains("head") and not n.contains("hair") and not n.contains("phone"):
+			head_mi = mi
+	if head_mi == null or head_mi.mesh == null:
+		return null
+	var inv := holder.global_transform.affine_inverse()
+	var bb: AABB = (inv * head_mi.global_transform) * head_mi.get_aabb()
+	var pivot := Node3D.new()
+	pivot.name = "HeadPivot"
+	holder.add_child(pivot)
+	pivot.position = Vector3(bb.position.x + bb.size.x * 0.5, bb.position.y + bb.size.y * 0.06, bb.position.z + bb.size.z * 0.5)
+	pivot.set_meta("head_aabb", bb)
+	for mi in meshes:
+		var m: MeshInstance3D = mi
+		var n2 := m.name.to_lower()
+		if n2.contains("head") or n2.contains("hair") or n2.contains("eye") or n2.contains("face") or n2.contains("brow"):
+			var gt := m.global_transform
+			m.get_parent().remove_child(m)
+			pivot.add_child(m)
+			m.global_transform = gt
+	return pivot
 
 
 # ============================================================ bone mapper ====
@@ -367,6 +410,9 @@ static func canonical_bone(raw: String) -> String:
 	var n := raw
 	if n.contains("|"):
 		n = n.get_slice("|", n.get_slice_count("|") - 1)
+	var us := n.rfind("_")
+	if us > 0 and us < n.length() - 1 and n.substr(us + 1).is_valid_int():
+		n = n.substr(0, us)          # glTF importers append _NN to bone names
 	var low := n.to_lower()
 	var side := ""
 	if low.begins_with("j_bip_l_"):
@@ -418,8 +464,15 @@ static func canonical_bone(raw: String) -> String:
 
 static func build_bone_map(skel: Skeleton3D) -> Dictionary:
 	var map := {}
+	var rigify := false
 	for i in skel.get_bone_count():
-		var c := canonical_bone(skel.get_bone_name(i))
+		if skel.get_bone_name(i).to_lower().begins_with("spine.001"):
+			rigify = true
+	for i in skel.get_bone_count():
+		var bname := skel.get_bone_name(i)
+		var c := canonical_bone(bname)
+		if rigify and c == "Spine" and bname.to_lower().begins_with("spine") and not bname.contains("."):
+			c = "Hips"                # Rigify: "spine" is the pelvis
 		if c != "" and not map.has(c):
 			map[c] = i
 	return map
@@ -463,6 +516,158 @@ func set_morph(canon: String, value: float) -> void:
 	elif not _fb.is_empty():
 		_fb_state[canon] = value
 		_update_fallback_face()
+	if _ov_mesh != null and VIS.has(canon):
+		_update_overlay()
+
+
+func get_morph(canon: String) -> float:
+	return float(_morph_last.get(canon, 0.0))
+
+
+func has_morph(canon: String) -> bool:
+	return _morphs.has(canon)
+
+
+func mouth_open() -> float:
+	return maxf(get_morph("jawOpen"), maxf(get_morph("aa") * 0.9, maxf(get_morph("oh") * 0.8, get_morph("ee") * 0.45)))
+
+
+# ====================================================== mouth overlay ====
+## Models without blendshapes or a jaw bone get a small animated mouth placed on
+## the face (auto-located from the mesh, user-adjustable in Settings > Avatar).
+
+func _has_real_mouth() -> bool:
+	return _morphs.has("jawOpen") or _morphs.has("aa") or _morphs.has("oh") or _morphs.has("ee")
+
+
+func _scan_face(meshes: Array, inv: Transform3D, hp: Vector3, head_h: float) -> Vector3:
+	var my := hp.y + head_h * 0.30
+	var best_z := -INF
+	for mi in meshes:
+		var m: MeshInstance3D = mi
+		if m.mesh == null:
+			continue
+		var xf: Transform3D = inv * m.global_transform
+		for si in m.mesh.get_surface_count():
+			var arr := m.mesh.surface_get_arrays(si)
+			if arr.is_empty() or arr[Mesh.ARRAY_VERTEX] == null:
+				continue
+			var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			for v in verts:
+				var p: Vector3 = xf * v
+				if p.z > best_z and absf(p.x - hp.x) < head_h * 0.07 and absf(p.y - my) < head_h * 0.08:
+					best_z = p.z
+	if best_z == -INF:
+		best_z = hp.z + head_h * 0.45
+	return Vector3(hp.x, my, best_z + 0.001)
+
+
+func _setup_mouth_overlay(info: Dictionary) -> void:
+	_ov = null
+	_ov_mesh = null
+	if _has_real_mouth() or info.bone_map.has("Jaw") or info.get("fallback", false):
+		return
+	var holder: Node3D = info.root
+	var skel: Skeleton3D = info.skeleton
+	var inv := holder.global_transform.affine_inverse()
+	_ov_h = float(info.get("height", 1.65)) / maxf(holder.scale.x, 0.0001)
+	var head_h := _ov_h * 0.15
+	var head_idx: int = info.bone_map.get("Head", -1)
+	var parent: Node3D = null
+	if skel != null and head_idx >= 0:
+		var head_xf: Transform3D = inv * skel.global_transform * skel.get_bone_global_pose(head_idx)
+		_ov_mouth = _scan_face(info.meshes, inv, head_xf.origin, head_h)
+		var ba := BoneAttachment3D.new()
+		ba.name = "MouthAttach"
+		skel.add_child(ba)
+		ba.bone_name = skel.get_bone_name(head_idx)
+		parent = ba
+		_ov_inv = head_xf.affine_inverse()
+	elif info.has("head_pivot"):
+		var pv: Node3D = info.head_pivot
+		var bb: AABB = pv.get_meta("head_aabb")
+		_ov_mouth = Vector3(bb.position.x + bb.size.x * 0.5, bb.position.y + bb.size.y * 0.27, bb.position.z + bb.size.z)
+		parent = pv
+		_ov_inv = Transform3D(Basis.IDENTITY, pv.position).affine_inverse()
+	else:
+		return
+	_ov = Node3D.new()
+	_ov.name = "MouthOverlay"
+	parent.add_child(_ov)
+	_ov_mesh = MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.5
+	sm.height = 1.0
+	sm.radial_segments = 16
+	sm.rings = 8
+	_ov_mesh.mesh = sm
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(0.40, 0.05, 0.09)
+	_ov_mesh.material_override = mat
+	_ov_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_ov_mesh.visible = false
+	_ov.add_child(_ov_mesh)
+	info["lipsync"] = "overlay"
+	_apply_overlay_transform()
+
+
+func get_mouth_cal() -> Array:
+	var all: Dictionary = api.cfg.get("mouth_cal", {})
+	var id := str(current.get("id", ""))
+	return all.get(id, [0.0, 0.0, 0.0, 1.0])
+
+
+func set_mouth_cal(x: float, y: float, z: float, sc: float) -> void:
+	var all: Dictionary = api.cfg.get("mouth_cal", {})
+	all[str(current.get("id", ""))] = [x, y, z, sc]
+	api.set_value("mouth_cal", all)
+	_apply_overlay_transform()
+
+
+func _apply_overlay_transform() -> void:
+	if _ov == null:
+		return
+	var c := get_mouth_cal()
+	var off := Vector3(float(c[0]), float(c[1]), float(c[2])) * 0.05 * _ov_h
+	_ov.transform = _ov_inv * Transform3D(Basis.IDENTITY, _ov_mouth + off)
+
+
+func _update_overlay() -> void:
+	var c := get_mouth_cal()
+	var open := mouth_open()
+	var w := _ov_h * 0.035 * float(c[3])
+	var wid := w * (1.0 + get_morph("ee") * 0.35 - get_morph("oh") * 0.45 - get_morph("mouthFunnel") * 0.5)
+	_ov_mesh.visible = open > 0.1
+	_ov_mesh.scale = Vector3(maxf(wid, w * 0.4), w * (0.04 + open * 0.75), w * 0.12)
+
+
+func rig_report() -> String:
+	if current.is_empty():
+		return "No model loaded."
+	var skel: Skeleton3D = current.get("skeleton")
+	var lines := PackedStringArray()
+	if skel != null:
+		var eyes := 0
+		for i in skel.get_bone_count():
+			if skel.get_bone_name(i).to_lower().contains("eye"):
+				eyes += 1
+		var bm: Dictionary = current.bone_map
+		lines.append("Bones: %d total, %d humanoid-mapped (head %s, jaw %s, eye bones %d)" % [skel.get_bone_count(), bm.size(), "yes" if bm.has("Head") else "NO", "yes" if bm.has("Jaw") else "no", eyes])
+	else:
+		lines.append("Bones: none (rig-less model) - head pivot %s" % ("built from mesh" if current.has("head_pivot") else "unavailable"))
+	lines.append("Blendshapes mapped: %d channels (visemes %s, blink %s, emotions %s)" % [_morphs.size(), "yes" if _has_real_mouth() else "no", "yes" if _morphs.has("eyeBlinkLeft") else "no", "yes" if _morphs.has("smile") or _morphs.has("angry") else "no"])
+	var mode := "head bob only"
+	if _has_real_mouth():
+		mode = "blendshape visemes"
+	elif current.has("bone_map") and current.bone_map.has("Jaw"):
+		mode = "jaw bone"
+	elif _ov_mesh != null:
+		mode = "mouth overlay (adjust position below)"
+	elif current.get("fallback", false):
+		mode = "procedural mouth"
+	lines.append("Lip-sync mode: " + mode)
+	return "\n".join(lines)
 
 
 # ============================================================== fallback ====

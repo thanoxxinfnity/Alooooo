@@ -85,6 +85,8 @@ var _import_target: OptionButton
 var _dl_box: VBoxContainer
 var _avatar_busy: Label
 var _fd: FileDialog
+var _rig_label: Label
+var _cal_sliders: Array = []
 var _flip_chk: CheckButton
 var _ragdoll_chk: CheckButton
 
@@ -114,7 +116,9 @@ func setup(p_api: APIClient, p_models: ModelManager, p_tts: TTSAndLipSync, p_bra
 	actions = p_actions
 	_apply_safe_area()
 	models.slots_changed.connect(_refresh_slots)
-	models.model_equipped.connect(func(_i: Dictionary) -> void: _refresh_slots())
+	models.model_equipped.connect(func(_i: Dictionary) -> void:
+		_refresh_slots()
+		_refresh_rig())
 	models.model_failed.connect(func(_id: String, why: String) -> void: toast(why, 5.0))
 	models.busy_changed.connect(_on_busy)
 	tts.preset_changed.connect(func(_p: Dictionary) -> void: _sync_voice_ui())
@@ -973,10 +977,46 @@ func _build_avatar_tab(v: VBoxContainer) -> void:
 		api.set_value("ragdoll", on)
 		avatar.set_ragdoll_enabled(on))
 	v.add_child(_ragdoll_chk)
+	v.add_child(_lbl("Rig & lip-sync report", Color.WHITE, 32))
+	_rig_label = _lbl("", C_DIM, 26)
+	v.add_child(_rig_label)
+	v.add_child(_lbl("Mouth overlay calibration (only used when the model has no blendshapes/jaw)", C_DIM, 24))
+	var names := ["Mouth left / right", "Mouth down / up", "Mouth back / forward", "Mouth size"]
+	for i in 4:
+		var l := _lbl(names[i], C_TEXT, 26)
+		v.add_child(l)
+		var sl := HSlider.new()
+		sl.min_value = 0.5 if i == 3 else -1.0
+		sl.max_value = 2.0 if i == 3 else 1.0
+		sl.step = 0.01
+		sl.value = 1.0 if i == 3 else 0.0
+		sl.custom_minimum_size.y = 56
+		sl.value_changed.connect(func(_x: float) -> void: _on_cal_changed())
+		v.add_child(sl)
+		_cal_sliders.append(sl)
+	v.add_child(_btn("Test mouth (speak)", func() -> void:
+		tts.speak("Aa ee oo aa ee oo. Hello, main apna muh hila rahi hoon."), 80))
 	var pr := _hb()
 	v.add_child(pr)
 	pr.add_child(_btn("Procedural female", func() -> void: models.equip_fallback("female"), 80))
 	pr.add_child(_btn("Procedural male", func() -> void: models.equip_fallback("male"), 80))
+
+
+func _refresh_rig() -> void:
+	if _rig_label == null:
+		return
+	_rig_label.text = models.rig_report()
+	var c := models.get_mouth_cal()
+	_syncing = true
+	for i in 4:
+		(_cal_sliders[i] as HSlider).value = float(c[i])
+	_syncing = false
+
+
+func _on_cal_changed() -> void:
+	if _syncing:
+		return
+	models.set_mouth_cal(_cal_sliders[0].value, _cal_sliders[1].value, _cal_sliders[2].value, _cal_sliders[3].value)
 
 
 func _rebuild_slot_list() -> void:

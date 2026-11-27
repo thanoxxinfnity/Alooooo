@@ -127,6 +127,8 @@ var _arm_base: Dictionary = {}        # bone idx -> Basis (anti T-pose)
 var _a2s := Basis.IDENTITY            # skeleton-space -> avatar-space basis
 var _side: Dictionary = {}            # canonical -> +1/-1 (on +X / -X of avatar)
 var _eye_bones: Array = []
+var _eye_mask: Dictionary = {}        # eye bone idx -> axis mask used to squash it (blink)
+var _blink_value := 0.0
 var _offsets: Dictionary = {}         # bone idx -> Basis (latest frame)
 
 var _player: AnimationPlayer
@@ -382,10 +384,20 @@ func _compute_arm_bases() -> void:
 
 func _find_eye_bones() -> void:
 	_eye_bones.clear()
+	_eye_mask.clear()
 	for i in _skel.get_bone_count():
 		var low := _skel.get_bone_name(i).to_lower()
-		if low.contains("eye") and not (low.contains("brow") or low.contains("lash") or low.contains("lid") or low.contains("blow")):
+		if low.contains("eye") and not low.contains("end") and not (low.contains("brow") or low.contains("lash") or low.contains("lid") or low.contains("blow")):
 			_eye_bones.append(i)
+			var a: Vector3 = _lax[i][1]
+			var k := 0
+			if absf(a.y) > absf(a[k]):
+				k = 1
+			if absf(a.z) > absf(a[k]):
+				k = 2
+			var mask := Vector3.ZERO
+			mask[k] = 1.0
+			_eye_mask[i] = mask
 
 
 # ============================================================== ragdoll ====
@@ -679,6 +691,7 @@ func _process(delta: float) -> void:
 		_apply_pose_all()
 	else:
 		_apply_pose_nonphysical()
+	_apply_eye_blink()
 
 
 func _update_proxy(delta: float) -> void:
@@ -688,6 +701,12 @@ func _update_proxy(delta: float) -> void:
 	_sway_v = Vector2(ax.y, ay.y)
 	var breathe := sin(_t * TAU * 0.22) * 0.008
 	_holder.rotation = Vector3(_sway.x, _holder.rotation.y, _sway.y + breathe)
+	_update_look(delta)
+	var pv: Node3D = _info.get("head_pivot")
+	if pv != null:
+		var talk := models.mouth_open() * 0.07
+		pv.rotation = Vector3(pose_head_pitch + _look.y * 0.7 + talk - _startle * 0.2,
+			pose_head_yaw + _look.x * 0.7, pose_head_roll + sin(_t * 0.9) * 0.01)
 
 
 func _update_face(delta: float) -> void:
@@ -715,6 +734,7 @@ func _update_face(delta: float) -> void:
 	if e == "shy" or e == "happy":
 		half = 0.18
 	var b := maxf(blink, half)
+	_blink_value = b
 	models.set_morph("eyeBlinkLeft", b)
 	models.set_morph("eyeBlinkRight", b)
 
@@ -725,9 +745,14 @@ func _update_look(delta: float) -> void:
 	if _look_hold <= 0.0 and camera != null:
 		target_world = camera.global_position + Vector3(sin(_t * 0.37) * 0.25, cos(_t * 0.29) * 0.12, 0.0)
 	var head_idx: int = _bone_map.get("Head", -1)
-	if head_idx < 0:
+	var head_w := Vector3.ZERO
+	var pv: Node3D = _info.get("head_pivot")
+	if _skel != null and head_idx >= 0:
+		head_w = _skel.global_transform * _skel.get_bone_global_rest(head_idx).origin
+	elif pv != null:
+		head_w = pv.global_position
+	else:
 		return
-	var head_w := _skel.global_transform * _skel.get_bone_global_rest(head_idx).origin
 	var d := _holder.global_transform.affine_inverse() * target_world - _holder.global_transform.affine_inverse() * head_w
 	var yaw := clampf(atan2(d.x, d.z), -0.9, 0.9)
 	var pitch := clampf(atan2(-d.y, Vector2(d.x, d.z).length()), -0.5, 0.5)
@@ -798,6 +823,8 @@ func _compose_offsets() -> void:
 	_rot_add("Head", pitch * 0.6 + _sec_p("Head").x, yaw * 0.6 + _sec_p("Head").y, pose_head_roll * 0.6 + _sec_p("Head").z)
 	for ei in _eye_bones:
 		_rot_add(ei, _look.y * 0.5, _look.x * 0.5, 0.0)
+	# jaw bone follows the lip-sync mouth-open amount (if the rig has one)
+	_rot_add("Jaw", models.mouth_open() * 0.38, 0.0, 0.0)
 	# shoulders (raise = rotate about Z, sign by side)
 	_rot_add("LeftShoulder", 0.0, 0.0, ls * (pose_shoulder_l + st * 0.15 + breath * 0.01))
 	_rot_add("RightShoulder", 0.0, 0.0, rs * (pose_shoulder_r + st * 0.15 + breath * 0.01))
@@ -806,6 +833,13 @@ func _compose_offsets() -> void:
 	_rot_add("RightUpperArm", -(pose_arm_swing_r + st * 0.1) + _sec_p("RightUpperArm").x, 0.0, _sec_p("RightUpperArm").z)
 	_rot_add("LeftForeArm", -pose_forearm_l, 0.0, 0.0)
 	_rot_add("RightForeArm", -pose_forearm_r, 0.0, 0.0)
+
+
+func _apply_eye_blink() -> void:
+	if models.has_morph("eyeBlinkLeft") or _eye_mask.is_empty():
+		return
+	for idx in _eye_mask.keys():
+		_skel.set_bone_pose_scale(idx, Vector3.ONE - (_eye_mask[idx] as Vector3) * _blink_value * 0.92)
 
 
 func _apply_pose_all() -> void:
