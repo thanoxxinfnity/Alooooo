@@ -13,7 +13,9 @@ jobs:
       - name: Setup Godot + Android
         run: |
           mkdir -p ~/.local/share/godot/export_templates ~/.config/godot
-          mv /root/.local/share/godot/export_templates/${GODOT_VERSION}.stable ~/.local/share/godot/export_templates/ || true
+          ls /root/.local/share/godot/export_templates/ || true
+          [ -d /root/.local/share/godot/export_templates/4.3.stable ] || mv /root/.local/share/godot/export_templates/4.3* /root/.local/share/godot/export_templates/4.3.stable || true
+          rm -f /root/debug.keystore
           keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android -keystore /root/debug.keystore -storepass android -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
           SDK="${ANDROID_HOME:-/usr/lib/android-sdk}"
           {
