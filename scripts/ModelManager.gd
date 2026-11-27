@@ -142,7 +142,7 @@ func _find_existing(file: String, kind: String) -> String:
 	return ""
 
 
-func _scan_dir(dir_path: String) -> Array:
+func _scan_dir(dir_path: String, depth: int = 0) -> Array:
 	var out: Array = []
 	var d := DirAccess.open(dir_path)
 	if d == null:
@@ -150,14 +150,21 @@ func _scan_dir(dir_path: String) -> Array:
 	d.list_dir_begin()
 	var f := d.get_next()
 	while f != "":
-		if not d.current_is_dir():
+		if d.current_is_dir():
+			var lf := f.to_lower()
+			if depth < 2 and not f.begins_with(".") and lf != "textures" and lf != "tex":
+				for p in _scan_dir(dir_path.path_join(f), depth + 1):
+					if not out.has(p):
+						out.append(p)
+		else:
 			var n := f
 			if n.ends_with(".import"):
 				n = n.trim_suffix(".import")
 			elif n.ends_with(".remap"):
 				n = n.trim_suffix(".remap")
 			var low := n.to_lower()
-			if low.ends_with(".glb") or low.ends_with(".gltf"):
+			var is_fbx := low.ends_with(".fbx") and dir_path.begins_with("res://")
+			if low.ends_with(".glb") or low.ends_with(".gltf") or is_fbx:
 				var full: String = dir_path.path_join(n)
 				if not out.has(full):
 					out.append(full)
