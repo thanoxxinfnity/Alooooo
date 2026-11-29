@@ -153,6 +153,7 @@ func _begin_press(pos: Vector2) -> void:
 	brain.notify_user_activity()
 	if avatar.pick(camera, pos):
 		_mode = "avatar"
+		avatar.set_look_target_screen(camera, pos)
 	else:
 		_mode = "orbit"
 		avatar.set_look_target_screen(camera, pos)
@@ -167,7 +168,7 @@ func _drag(sd: InputEventScreenDrag) -> void:
 		avatar.set_look_target_screen(camera, sd.position)
 	elif _mode == "avatar":
 		var now := Time.get_ticks_msec()
-		if sd.relative.length() > 5.0 and now - _last_swipe_ms > 70:
+		if _moved > 40.0 and sd.relative.length() > 5.0 and now - _last_swipe_ms > 400:
 			_last_swipe_ms = now
 			var strength := clampf(sd.relative.length() / 18.0, 0.6, 3.0)
 			var res := avatar.poke_screen(camera, sd.position, sd.relative, strength, not _swipe_notified)

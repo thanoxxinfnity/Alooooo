@@ -70,12 +70,12 @@ const ANIMS := {
 	"Surprised": {"len": 1.4, "tracks": {
 		"pose_head_pitch": [[0.0, -0.14], [0.7, -0.1], [1.4, -0.14]],
 		"pose_chest_pitch": [[0.0, -0.08], [1.4, -0.08]],
-		"pose_shoulder_l": [[0.0, 0.22], [1.4, 0.22]],
-		"pose_shoulder_r": [[0.0, 0.22], [1.4, 0.22]],
-		"pose_arm_swing_l": [[0.0, 0.25], [0.7, 0.3], [1.4, 0.25]],
-		"pose_arm_swing_r": [[0.0, 0.25], [0.7, 0.3], [1.4, 0.25]],
-		"pose_forearm_l": [[0.0, 0.7], [1.4, 0.7]],
-		"pose_forearm_r": [[0.0, 0.7], [1.4, 0.7]],
+		"pose_shoulder_l": [[0.0, 0.12], [1.4, 0.12]],
+		"pose_shoulder_r": [[0.0, 0.12], [1.4, 0.12]],
+		"pose_arm_swing_l": [[0.0, 0.12], [0.7, 0.16], [1.4, 0.12]],
+		"pose_arm_swing_r": [[0.0, 0.12], [0.7, 0.16], [1.4, 0.12]],
+		"pose_forearm_l": [[0.0, 0.35], [1.4, 0.35]],
+		"pose_forearm_r": [[0.0, 0.35], [1.4, 0.35]],
 	}},
 	"Happy": {"len": 1.6, "tracks": {
 		"pose_hip_roll": [[0.0, 0.0], [0.4, 0.06], [0.8, 0.0], [1.2, -0.06], [1.6, 0.0]],
@@ -223,6 +223,10 @@ var _prev_chest := 0.0
 var _t := 0.0
 var _breath_boost := 0.0
 var _startle := 0.0
+var _fl: Dictionary = {}              # current flinch (touch reaction) offsets
+var _fl_tgt: Dictionary = {}
+var _fl_hold := 0.0
+var _last_react := -10.0
 var _blink_t := -1.0
 var _next_blink := 3.0
 var _look_target := Vector3.ZERO
@@ -713,12 +717,65 @@ func poke_screen(cam: Camera3D, screen_pos: Vector2, swipe: Vector2, strength: f
 	if collider is PhysicalBone3D and collider.has_meta("canon"):
 		canon = str(collider.get_meta("canon"))
 	var pos: Vector3 = hit.position
-	_apply_impulse(canon, pos, dir, strength)
-	_startle = clampf(_startle + 0.5 * strength, 0.0, 1.5)
 	var region := _region_name(canon, pos, hit.get("normal", Vector3.BACK), collider)
-	if notify:
-		touched.emit(region, strength, pos)
+	var now := Time.get_ticks_msec() / 1000.0
+	var fresh := now - _last_react > 0.35          # a swipe / double tap must not stack reactions
+	if fresh:
+		_last_react = now
+		if ragdoll_running:
+			_apply_impulse(canon, pos, dir, strength)
+		else:
+			_trigger_reaction(canon, pos, strength)
+		if notify:
+			touched.emit(region, strength, pos)
 	return {"region": region, "bone": canon, "position": pos}
+
+
+## Humanoid reaction to a touch: a bounded flinch pose (no spring explosions).
+func _trigger_reaction(canon: String, pos: Vector3, strength: float) -> void:
+	var s := clampf(strength, 0.6, 1.5)
+	var local := _holder.to_local(pos) if _holder != null else Vector3.ZERO
+	var side := 1.0 if local.x >= 0.0 else -1.0      # +1: character's left
+	var front := local.z >= 0.0
+	var t := {}
+	match canon:
+		"Head", "Neck":
+			t = {"hp": -0.14 * s, "hy": -side * 0.2 * s, "hr": side * 0.1 * s, "cp": -0.03 * s, "shl": 0.08 * s, "shr": 0.08 * s}
+		"Spine", "Chest", "UpperChest":
+			if front:
+				t = {"cp": -0.09 * s, "hp": -0.05 * s, "shl": 0.1 * s, "shr": 0.1 * s, "fl": 0.3 * s, "fr": 0.3 * s,
+					"al": 0.08 * s, "ar": 0.08 * s, "hip": -side * 0.03 * s}
+			else:
+				t = {"cp": 0.07 * s, "hp": 0.04 * s, "shl": 0.12 * s, "shr": 0.12 * s, "hip": side * 0.03 * s}
+		"LeftUpperArm", "LeftForeArm":
+			t = {"al": -0.12 * s, "fl": 0.7 * s, "shl": 0.15 * s, "sr": -0.04 * s, "hy": 0.12 * s}
+		"RightUpperArm", "RightForeArm":
+			t = {"ar": -0.12 * s, "fr": 0.7 * s, "shr": 0.15 * s, "sr": 0.04 * s, "hy": -0.12 * s}
+		_:
+			t = {"cp": -0.05 * s, "shl": 0.08 * s, "shr": 0.08 * s}
+	_fl_tgt = t
+	_fl_hold = 0.4
+	# she looks at the finger that touched her
+	_look_hold = maxf(_look_hold, 1.6)
+
+
+func _update_flinch(delta: float) -> void:
+	if _fl_hold > 0.0:
+		_fl_hold -= delta
+	else:
+		for k in _fl_tgt.keys():
+			_fl_tgt[k] = float(_fl_tgt[k]) * exp(-delta * 6.0)
+	for k in ["hp", "hy", "hr", "cp", "sr", "shl", "shr", "al", "ar", "fl", "fr", "hip"]:
+		var tg := float(_fl_tgt.get(k, 0.0))
+		var cur := float(_fl.get(k, 0.0))
+		var rate := 16.0 if absf(tg) > absf(cur) else 6.0
+		_fl[k] = lerpf(cur, tg, 1.0 - exp(-delta * rate))
+
+
+func _n(seed_v: float, speed: float = 1.0) -> float:
+	# organic, never-repeating idle motion (sum of incommensurate sines), roughly -1..1
+	var t := _t * speed + seed_v * 17.0
+	return (sin(t * 0.9) + sin(t * 1.7 + 1.3) * 0.6 + sin(t * 0.37 + 2.1) * 0.8) / 2.4
 
 
 func _apply_impulse(canon: String, pos: Vector3, dir: Vector3, strength: float) -> void:
@@ -739,11 +796,6 @@ func _apply_impulse(canon: String, pos: Vector3, dir: Vector3, strength: float) 
 		var dl := _holder.global_transform.basis.orthonormalized().inverse() * dir
 		_sway_v += Vector2(dl.z * strength * 3.0, -dl.x * strength * 3.0)
 		return
-	var dloc := _holder.global_transform.basis.orthonormalized().inverse() * dir
-	for key in _sec.keys():
-		var w2 := 1.0 if key == canon else 0.45
-		var s: Dictionary = _sec[key]
-		s.v += Vector3(dloc.z * 5.0, dloc.x * 2.0, -dloc.x * 5.0) * strength * w2
 
 
 func _region_name(canon: String, pos: Vector3, _normal: Vector3, _collider: Object) -> String:
@@ -802,6 +854,7 @@ func _process(delta: float) -> void:
 	_t += delta
 	_breath_boost = maxf(0.0, _breath_boost - delta * 0.6)
 	_startle = maxf(0.0, _startle - delta * 1.4)
+	_update_flinch(delta)
 	if _temp_timer > 0.0:
 		_temp_timer -= delta
 		if _temp_timer <= 0.0:
@@ -946,31 +999,40 @@ func _compose_offsets() -> void:
 	var amp := 1.0 + (0.45 if speaking else 0.0) + _breath_boost * 0.9
 	var breath := sin(_t * TAU * 0.24) * 0.5 + 0.5
 	var chest_b := -0.022 * breath * amp
-	var st := _startle
+	var st := 0.0
+	var fl := _fl
 	var ls := float(_side.get("Left", 1.0))
 	var rs := float(_side.get("Right", -1.0))
 
-	_rot_add("Hips", _sec_p("Hips").x, pose_hip_yaw + _sec_p("Hips").y, pose_hip_roll + _sec_p("Hips").z)
-	_rot_add("Spine", 0.4 * pose_chest_pitch + chest_b * 0.4 - st * 0.12 + _sec_p("Spine").x, _sec_p("Spine").y, pose_spine_roll * 0.5 + _sec_p("Spine").z - pose_hip_roll * 0.6)
-	_rot_add("Chest", 0.6 * pose_chest_pitch + chest_b * 0.6 - st * 0.1 + _sec_p("Chest").x, _sec_p("Chest").y, pose_spine_roll * 0.5 + _sec_p("Chest").z - pose_hip_roll * 0.3)
+	var n1 := _n(1.0, 0.8)
+	var n2 := _n(2.0, 0.7)
+	var n3 := _n(3.0, 0.9)
+	var talk := models.mouth_open() * 0.04
+	_rot_add("Hips", _sec_p("Hips").x, pose_hip_yaw + _sec_p("Hips").y + 0.012 * n2, pose_hip_roll + _sec_p("Hips").z + 0.012 * n1 + float(fl.get("hip", 0.0)))
+	var cp := pose_chest_pitch + float(fl.get("cp", 0.0))
+	var sroll := pose_spine_roll + float(fl.get("sr", 0.0))
+	_rot_add("Spine", 0.4 * cp + chest_b * 0.4 + 0.008 * n2 + _sec_p("Spine").x, _sec_p("Spine").y, sroll * 0.5 + _sec_p("Spine").z - pose_hip_roll * 0.6 + 0.01 * n3)
+	_rot_add("Chest", 0.6 * cp + chest_b * 0.6 + _sec_p("Chest").x, _sec_p("Chest").y, sroll * 0.5 + _sec_p("Chest").z - pose_hip_roll * 0.3)
 	_rot_add("UpperChest", chest_b * 0.5 - st * 0.08 + _sec_p("UpperChest").x, _sec_p("UpperChest").y, _sec_p("UpperChest").z)
 	# head + neck: animation pose + look-at IK + springs
-	var yaw := pose_head_yaw + _look.x
-	var pitch := pose_head_pitch + _look.y - st * 0.22
-	_rot_add("Neck", pitch * 0.4 + _sec_p("Neck").x, yaw * 0.4 + _sec_p("Neck").y, pose_head_roll * 0.4 + _sec_p("Neck").z)
-	_rot_add("Head", pitch * 0.6 + _sec_p("Head").x, yaw * 0.6 + _sec_p("Head").y, pose_head_roll * 0.6 + _sec_p("Head").z)
+	var yaw := pose_head_yaw + _look.x + float(fl.get("hy", 0.0)) + 0.04 * n1
+	var pitch := pose_head_pitch + _look.y + float(fl.get("hp", 0.0)) + 0.025 * n2 + talk
+	_rot_add("Neck", pitch * 0.4 + _sec_p("Neck").x, yaw * 0.4 + _sec_p("Neck").y, (pose_head_roll + float(fl.get("hr", 0.0)) + 0.025 * n3) * 0.4 + _sec_p("Neck").z)
+	_rot_add("Head", pitch * 0.6 + _sec_p("Head").x, yaw * 0.6 + _sec_p("Head").y, (pose_head_roll + float(fl.get("hr", 0.0)) + 0.025 * n3) * 0.6 + _sec_p("Head").z)
 	for ei in _eye_bones:
 		_rot_add(ei, _look.y * 0.5, _look.x * 0.5, 0.0)
 	# jaw bone follows the lip-sync mouth-open amount (if the rig has one)
 	_rot_add("Jaw", models.mouth_open() * 0.38, 0.0, 0.0)
 	# shoulders (raise = rotate about Z, sign by side)
-	_rot_add("LeftShoulder", 0.0, 0.0, ls * (pose_shoulder_l + st * 0.15 + breath * 0.01))
-	_rot_add("RightShoulder", 0.0, 0.0, rs * (pose_shoulder_r + st * 0.15 + breath * 0.01))
+	var shl_t := pose_shoulder_l + float(fl.get("shl", 0.0)) + breath * 0.01 + 0.015 * n1
+	var shr_t := pose_shoulder_r + float(fl.get("shr", 0.0)) + breath * 0.01 + 0.015 * n2
+	_rot_add("LeftShoulder", 0.0, 0.0, ls * shl_t)
+	_rot_add("RightShoulder", 0.0, 0.0, rs * shr_t)
 	# arms: swing forward = negative rotation about X
-	_rot_add("LeftUpperArm", -(pose_arm_swing_l + st * 0.1) + _sec_p("LeftUpperArm").x, 0.0, _sec_p("LeftUpperArm").z)
-	_rot_add("RightUpperArm", -(pose_arm_swing_r + st * 0.1) + _sec_p("RightUpperArm").x, 0.0, _sec_p("RightUpperArm").z)
-	_rot_add("LeftForeArm", -pose_forearm_l, 0.0, 0.0)
-	_rot_add("RightForeArm", -pose_forearm_r, 0.0, 0.0)
+	_rot_add("LeftUpperArm", -(pose_arm_swing_l + float(fl.get("al", 0.0)) + 0.025 * n2) + _sec_p("LeftUpperArm").x, 0.0, _sec_p("LeftUpperArm").z - ls * shl_t * 0.9)
+	_rot_add("RightUpperArm", -(pose_arm_swing_r + float(fl.get("ar", 0.0)) + 0.025 * n3) + _sec_p("RightUpperArm").x, 0.0, _sec_p("RightUpperArm").z - rs * shr_t * 0.9)
+	_rot_add("LeftForeArm", -(pose_forearm_l + float(fl.get("fl", 0.0)) + 0.03 * n1), 0.0, 0.0)
+	_rot_add("RightForeArm", -(pose_forearm_r + float(fl.get("fr", 0.0)) + 0.03 * n2), 0.0, 0.0)
 
 
 func _apply_eye_blink() -> void:
