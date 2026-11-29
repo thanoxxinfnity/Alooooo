@@ -1082,7 +1082,7 @@ func _build_avatar_tab(v: VBoxContainer) -> void:
 	v = _section(page, "Characters")
 	_slot_box = _vb()
 	v.add_child(_slot_box)
-	v = _section(page, "Import a downloaded .glb")
+	v = _section(page, "Import a model (.glb / .vrm)")
 	_import_target = OptionButton.new()
 	_import_target.custom_minimum_size.y = 84
 	for t in ["Save as Female 1 slot", "Save as Female 2 slot", "Save as new Female", "Save as Male"]:
@@ -1172,7 +1172,7 @@ func _build_file_dialog() -> void:
 	_fd.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	_fd.access = FileDialog.ACCESS_FILESYSTEM
 	_fd.use_native_dialog = false
-	_fd.filters = PackedStringArray(["*.glb, *.gltf ; 3D models"])
+	_fd.filters = PackedStringArray(["*.glb, *.gltf, *.vrm ; 3D models"])
 	_fd.title = "Pick a .glb / .gltf"
 	_fd.file_selected.connect(_do_import)
 	add_child(_fd)

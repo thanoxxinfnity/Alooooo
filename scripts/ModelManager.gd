@@ -171,7 +171,8 @@ func _scan_dir(dir_path: String, depth: int = 0) -> Array:
 				n = n.trim_suffix(".remap")
 			var low := n.to_lower()
 			var is_fbx := low.ends_with(".fbx") and dir_path.begins_with("res://")
-			if low.ends_with(".glb") or low.ends_with(".gltf") or is_fbx:
+			var is_vrm := low.ends_with(".vrm") and not dir_path.begins_with("res://")
+			if low.ends_with(".glb") or low.ends_with(".gltf") or is_fbx or is_vrm:
 				var full: String = dir_path.path_join(n)
 				if not out.has(full):
 					out.append(full)
@@ -1338,7 +1339,7 @@ func import_file(src: String, target: String) -> String:
 	var dest := dest_dir + dest_name
 	busy_changed.emit("Importing %s ..." % src.get_file())
 	var ok := false
-	if src.to_lower().ends_with(".glb"):
+	if src.to_lower().ends_with(".glb") or src.to_lower().ends_with(".vrm"):   # VRM is a glTF binary
 		var bytes := FileAccess.get_file_as_bytes(src)
 		if bytes.size() > 12:
 			var f := FileAccess.open(dest, FileAccess.WRITE)
