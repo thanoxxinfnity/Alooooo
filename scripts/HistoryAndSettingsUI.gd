@@ -1069,7 +1069,7 @@ func _on_scan_downloads() -> void:
 
 
 func _import_path(path: String) -> void:
-	var target := ["female_1", "female_2", "female_new", "male"][_import_target.selected]
+	var target: String = ["female_1", "female_2", "female_new", "male"][_import_target.selected]
 	var id := await models.import_file(path, target)
 	if id != "":
 		toast("Imported and equipped", 2.5)

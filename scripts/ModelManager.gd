@@ -491,9 +491,9 @@ func _collect_morphs(meshes: Array) -> void:
 		var m: MeshInstance3D = mi
 		if m.mesh == null:
 			continue
-		var count := m.mesh.get_blend_shape_count()
+		var count: int = m.get_blend_shape_count()
 		for i in count:
-			var nm := _norm(str(m.mesh.get_blend_shape_name(i)))
+			var nm := _norm(str(m.mesh.call("get_blend_shape_name", i)))
 			for canon in MORPH_ALIASES.keys():
 				if nm == _norm(canon) or MORPH_ALIASES[canon].has(nm):
 					if not _morphs.has(canon):
