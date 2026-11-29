@@ -218,19 +218,27 @@ func equip(id: String) -> void:
 	await _equip_slot(s)
 
 
+const PREFERRED := ["gura", "mika", "wiz", "murasaki", "rose"]
+
+
 func equip_best_available() -> void:
 	var wanted: String = str(api.cfg.get("active_model", ""))
+	var order: Array = []
 	if wanted != "":
-		var s := get_slot(wanted)
-		if not s.is_empty() and s.available:
-			await _equip_slot(s)
-			if not current.is_empty():
-				return
-	for s2 in _slots:
-		if s2.available:
-			await _equip_slot(s2)
-			if not current.is_empty() and not current.get("fallback", false):
-				return
+		var ws := get_slot(wanted)
+		if not ws.is_empty() and ws.available:
+			order.append(ws)
+	for key in PREFERRED:
+		for s in _slots:
+			if s.available and str(s.id).contains(key) and not order.has(s):
+				order.append(s)
+	for s in _slots:
+		if s.available and not order.has(s):
+			order.append(s)
+	for s in order:
+		await _equip_slot(s)
+		if not current.is_empty() and not current.get("fallback", false):
+			return
 	if current.is_empty():
 		_install_fallback("female")
 
@@ -280,12 +288,152 @@ func _load_scene(path: String) -> Node3D:
 	return doc.generate_scene(state) as Node3D
 
 
+## FBX importers often leave a white emission on every material -> everything glows white.
+func _sanitize_materials(root: Node) -> void:
+	var meshes: Array = []
+	_find_nodes(root, "MeshInstance3D", meshes)
+	var seen := {}
+	for mi in meshes:
+		var m: MeshInstance3D = mi
+		if m.mesh == null:
+			continue
+		for si in m.mesh.get_surface_count():
+			var mat := m.get_active_material(si)
+			if mat is BaseMaterial3D and not seen.has(mat):
+				seen[mat] = true
+				var b: BaseMaterial3D = mat
+				if b.emission_enabled and b.emission_texture == null:
+					b.emission_enabled = false
+				b.vertex_color_use_as_albedo = false
+
+
+## Rotates the holder so the character faces +Z (towards the camera). The eyes sit
+## in front of the head joint, so (eye midpoint - head joint) is the facing direction;
+## falls back to the shoulder line (anatomical left on +X when facing +Z).
+func _auto_orient(holder: Node3D) -> void:
+	var skels: Array = []
+	_find_nodes(holder, "Skeleton3D", skels)
+	for sk in skels:
+		var skel: Skeleton3D = sk
+		var bm := build_bone_map(skel)
+		if not bm.has("Head"):
+			continue
+		var inv := holder.global_transform.affine_inverse()
+		var skx: Transform3D = inv * skel.global_transform
+		var head_p: Vector3 = skx * skel.get_bone_global_pose(bm["Head"]).origin
+		var eyes: Array = []
+		for i in skel.get_bone_count():
+			var low := skel.get_bone_name(i).to_lower()
+			if low.contains("eye") and not low.contains("end") and not (low.contains("brow") or low.contains("lash") or low.contains("lid")):
+				eyes.append(skx * skel.get_bone_global_pose(i).origin)
+		var fwd := Vector3.ZERO
+		if not eyes.is_empty():
+			var mid := Vector3.ZERO
+			for e in eyes:
+				mid += e
+			mid /= float(eyes.size())
+			fwd = Vector3(mid.x - head_p.x, 0.0, mid.z - head_p.z)
+		if fwd.length() < 0.004:
+			# VRoid-style models: the mouth surface sits in front of the head joint
+			var meshes: Array = []
+			_find_nodes(holder, "MeshInstance3D", meshes)
+			for mi in meshes:
+				var m: MeshInstance3D = mi
+				if m.mesh == null:
+					continue
+				for si in m.mesh.get_surface_count():
+					var mat := m.get_active_material(si)
+					if mat != null and mat.resource_name.to_lower().contains("mouth"):
+						var verts: PackedVector3Array = m.mesh.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]
+						if verts.is_empty():
+							continue
+						var xf: Transform3D = inv * m.global_transform
+						var c := Vector3.ZERO
+						for v in verts:
+							c += xf * v
+						c /= float(verts.size())
+						fwd = Vector3(c.x - head_p.x, 0.0, c.z - head_p.z)
+		if fwd.length() < 0.004 and bm.has("LeftUpperArm") and bm.has("RightUpperArm"):
+			var l: Vector3 = skx * skel.get_bone_global_pose(bm["LeftUpperArm"]).origin
+			var r: Vector3 = skx * skel.get_bone_global_pose(bm["RightUpperArm"]).origin
+			fwd = Vector3(l.x - r.x, 0.0, l.z - r.z).cross(Vector3.UP)
+		if fwd.length() < 0.001:
+			return
+		fwd = fwd.normalized()
+		holder.rotation.y = -atan2(fwd.x, fwd.z)
+		return
+
+
+func _list_images(dir_path: String) -> Array:
+	var out: Array = []
+	var d := DirAccess.open(dir_path)
+	if d == null:
+		return out
+	for f in d.get_files():
+		var n := f
+		if n.ends_with(".import"):
+			n = n.trim_suffix(".import")
+		elif n.ends_with(".remap"):
+			n = n.trim_suffix(".remap")
+		var low := n.to_lower()
+		if low.ends_with(".png") or low.ends_with(".jpg") or low.ends_with(".jpeg") or low.ends_with(".webp") or low.ends_with(".tga"):
+			var full := dir_path.path_join(n)
+			if not out.has(full):
+				out.append(full)
+	return out
+
+
+## FBX files reference textures with the author's Windows paths; when the importer
+## could not find them, look next to the model file and match by material name.
+func _rescue_textures(root: Node, model_path: String) -> void:
+	var base := model_path.get_base_dir()
+	var files: Array = _list_images(base)
+	for sub in ["Textures", "textures", "tex", "Tex"]:
+		files.append_array(_list_images(base.path_join(sub)))
+	if files.is_empty():
+		return
+	var meshes: Array = []
+	_find_nodes(root, "MeshInstance3D", meshes)
+	var done := {}
+	for mi in meshes:
+		var m: MeshInstance3D = mi
+		if m.mesh == null:
+			continue
+		for si in m.mesh.get_surface_count():
+			var mat := m.get_active_material(si)
+			if not (mat is BaseMaterial3D) or (mat as BaseMaterial3D).albedo_texture != null:
+				continue
+			var key := mat.resource_name.to_lower().replace(" (instance)", "")
+			if done.has(mat):
+				continue
+			done[mat] = true
+			var pick := ""
+			for pass_name in [key, key.rstrip("0123456789")]:
+				if pass_name == "":
+					continue
+				for f in files:
+					var fl := str(f).get_file().to_lower()
+					if fl.contains(pass_name) and (pick == "" or (fl.contains("color") and not str(pick).get_file().to_lower().contains("color"))):
+						pick = f
+				if pick != "":
+					break
+			if pick != "":
+				var tex: Texture2D = load(pick)
+				if tex != null:
+					(mat as BaseMaterial3D).albedo_texture = tex
+					(mat as BaseMaterial3D).albedo_color = Color.WHITE
+
+
 func _install(root: Node3D, slot: Dictionary) -> void:
 	_clear_current()
 	var holder := Node3D.new()
 	holder.name = "ModelHolder"
 	avatar_root.add_child(holder)
 	holder.add_child(root)
+	if str(slot.path).to_lower().ends_with(".fbx"):
+		_rescue_textures(root, str(slot.path))
+	_sanitize_materials(root)
+	_auto_orient(holder)
 	var height := _normalize(holder)
 	var info := _analyze(holder, root)
 	info["id"] = slot.id
@@ -295,6 +443,7 @@ func _install(root: Node3D, slot: Dictionary) -> void:
 	info["fallback"] = false
 	current = info
 	_setup_mouth_overlay(info)
+	_build_outfit_parts()
 	api.set_value("active_model", slot.id)
 	apply_facing()
 	model_equipped.emit(info)
@@ -310,6 +459,7 @@ func _clear_current() -> void:
 	_fb_state.clear()
 	_ov = null
 	_ov_mesh = null
+	_outfit_parts.clear()
 
 
 func apply_facing() -> void:
@@ -325,30 +475,53 @@ func _find_nodes(node: Node, type_name: String, out: Array) -> void:
 
 
 ## Scales/places the model: feet on y=0, centred, TARGET_HEIGHT tall. Returns height.
+## Uses skeleton bone positions when there is a skeleton (skinned mesh AABBs are unreliable).
 func _normalize(holder: Node3D) -> float:
 	var meshes: Array = []
 	_find_nodes(holder, "MeshInstance3D", meshes)
-	var inv := holder.global_transform.affine_inverse()
-	var box := AABB()
-	var first := true
 	for mi in meshes:
 		var m: MeshInstance3D = mi
 		m.extra_cull_margin = 2.0
 		m.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-		if not m.visible or m.mesh == null:
-			continue
-		var bb: AABB = (inv * m.global_transform) * m.get_aabb()
-		box = bb if first else box.merge(bb)
-		first = false
-	if first or box.size.y < 0.001:
-		return TARGET_HEIGHT
-	var s := TARGET_HEIGHT / box.size.y
-	if absf(s - 1.0) < 0.06:
-		s = 1.0
-	holder.scale = Vector3.ONE * s
+	var inv := holder.global_transform.affine_inverse()
+	var skels: Array = []
+	_find_nodes(holder, "Skeleton3D", skels)
+	var best_skel: Skeleton3D = null
+	for sk in skels:
+		if best_skel == null or (sk as Skeleton3D).get_bone_count() > best_skel.get_bone_count():
+			best_skel = sk
+	var box := AABB()
+	var ok := false
+	if best_skel != null and best_skel.get_bone_count() > 8:
+		var first := true
+		var skx: Transform3D = inv * best_skel.global_transform
+		for i in best_skel.get_bone_count():
+			var p: Vector3 = skx * best_skel.get_bone_global_pose(i).origin
+			box = AABB(p, Vector3.ZERO) if first else box.expand(p)
+			first = false
+		if box.size.y > 0.05:
+			# bones stop at the head joint: add the skull; feet joints sit on the floor
+			var extra := box.size.y * 0.09
+			box = AABB(box.position, Vector3(box.size.x, box.size.y + extra, box.size.z))
+			ok = true
+	if not ok:
+		var first2 := true
+		for mi2 in meshes:
+			var m2: MeshInstance3D = mi2
+			if not m2.visible or m2.mesh == null:
+				continue
+			var bb: AABB = (inv * m2.global_transform) * m2.get_aabb()
+			box = bb if first2 else box.merge(bb)
+			first2 = false
+		if first2 or box.size.y < 0.001:
+			return TARGET_HEIGHT
+	var sc := TARGET_HEIGHT / box.size.y
+	if absf(sc - 1.0) < 0.06:
+		sc = 1.0
+	holder.scale = Vector3.ONE * sc
 	var c := box.position + box.size * 0.5
-	holder.position = Vector3(-c.x * s, -box.position.y * s, -c.z * s)
-	return box.size.y * s
+	holder.position = -(holder.basis * Vector3(c.x, box.position.y, c.z))
+	return box.size.y * sc
 
 
 func _analyze(holder: Node3D, root: Node3D) -> Dictionary:
@@ -365,13 +538,191 @@ func _analyze(holder: Node3D, root: Node3D) -> Dictionary:
 			bone_map = m
 	var meshes: Array = []
 	_find_nodes(root, "MeshInstance3D", meshes)
+	var auto_rigged := false
+	if skel == null:
+		var rig := _auto_rig(holder, meshes)
+		if not rig.is_empty():
+			skel = rig.skeleton
+			bone_map = build_bone_map(skel)
+			meshes = []
+			_find_nodes(holder, "MeshInstance3D", meshes)
+			auto_rigged = true
 	_collect_morphs(meshes)
-	var info := {"root": holder, "model": root, "skeleton": skel, "bone_map": bone_map, "meshes": meshes}
+	var info := {"root": holder, "model": root, "skeleton": skel, "bone_map": bone_map, "meshes": meshes, "auto_rigged": auto_rigged}
 	if skel == null or not bone_map.has("Head"):
 		var pv := _make_head_pivot(holder, meshes)
 		if pv != null:
 			info["head_pivot"] = pv
 	return info
+
+
+## Rig-less T-pose models: build a humanoid skeleton + automatic skin weights
+## for the body mesh so arms can be lowered, the head can move, etc.
+func _auto_rig(holder: Node3D, meshes: Array) -> Dictionary:
+	var body: MeshInstance3D = null
+	var head_mi: MeshInstance3D = null
+	for mi in meshes:
+		var n := str((mi as Node).name).to_lower()
+		if n.contains("body") and body == null:
+			body = mi
+		elif n.contains("head") and not n.contains("hair") and head_mi == null:
+			head_mi = mi
+	if body == null or body.mesh == null or body.skin != null:
+		return {}
+	var inv := holder.global_transform.affine_inverse()
+	var bxf: Transform3D = inv * body.global_transform
+	# --- measurements in holder space ---------------------------------------
+	var minx := INF
+	var maxx := -INF
+	var miny := INF
+	var maxy := -INF
+	for si in body.mesh.get_surface_count():
+		var arr := body.mesh.surface_get_arrays(si)
+		for v in (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array):
+			var p: Vector3 = bxf * v
+			minx = minf(minx, p.x)
+			maxx = maxf(maxx, p.x)
+			miny = minf(miny, p.y)
+			maxy = maxf(maxy, p.y)
+	var top_y := maxy
+	var neck_y := 0.0
+	if head_mi != null and head_mi.mesh != null:
+		var hb: AABB = (inv * head_mi.global_transform) * head_mi.get_aabb()
+		top_y = maxf(top_y, hb.end.y)
+		neck_y = hb.position.y + hb.size.y * 0.08
+	var H := top_y - miny
+	if H < 0.1 or (maxx - minx) < H * 0.5:
+		return {}                       # not a T-pose body
+	if neck_y <= 0.0:
+		neck_y = miny + H * 0.85
+	var half_w := maxf(absf(minx), absf(maxx))
+	var tip_sum := 0.0
+	var tip_n := 0
+	for si in body.mesh.get_surface_count():
+		var arr2 := body.mesh.surface_get_arrays(si)
+		for v in (arr2[Mesh.ARRAY_VERTEX] as PackedVector3Array):
+			var p2: Vector3 = bxf * v
+			if absf(p2.x) > half_w * 0.85:
+				tip_sum += p2.y
+				tip_n += 1
+	var arm_y := tip_sum / float(tip_n) if tip_n > 0 else miny + H * 0.8
+	var sx := H * 0.115
+	var ex := half_w
+	var hips_y := miny + H * 0.52
+	var spine_y := miny + H * 0.60
+	var chest_y := miny + H * 0.69
+	var uchest_y := minf(arm_y - H * 0.02, neck_y - H * 0.03)
+	var head_y := neck_y + H * 0.03
+	# --- skeleton ---------------------------------------------------------------
+	var skel := Skeleton3D.new()
+	skel.name = "AutoSkeleton"
+	holder.add_child(skel)
+	var defs := [
+		["Hips", "", Vector3(0, hips_y, 0)], ["Spine", "Hips", Vector3(0, spine_y, 0)],
+		["Chest", "Spine", Vector3(0, chest_y, 0)], ["UpperChest", "Chest", Vector3(0, uchest_y, 0)],
+		["Neck", "UpperChest", Vector3(0, neck_y, 0)], ["Head", "Neck", Vector3(0, head_y, 0)],
+	]
+	for sgn in [1.0, -1.0]:
+		var sd := "Left" if sgn > 0.0 else "Right"
+		var e1 := sx + (ex - sx) * 0.46
+		var e2 := sx + (ex - sx) * 0.90
+		defs.append([sd + "Shoulder", "UpperChest", Vector3(sgn * H * 0.03, arm_y, 0)])
+		defs.append([sd + "UpperArm", sd + "Shoulder", Vector3(sgn * sx, arm_y, 0)])
+		defs.append([sd + "ForeArm", sd + "UpperArm", Vector3(sgn * e1, arm_y, 0)])
+		defs.append([sd + "Hand", sd + "ForeArm", Vector3(sgn * e2, arm_y, 0)])
+	var gpos := {}
+	for d in defs:
+		var idx := skel.add_bone(d[0])
+		gpos[d[0]] = d[2]
+		if d[1] != "":
+			skel.set_bone_parent(idx, skel.find_bone(d[1]))
+			skel.set_bone_rest(idx, Transform3D(Basis.IDENTITY, d[2] - gpos[d[1]]))
+		else:
+			skel.set_bone_rest(idx, Transform3D(Basis.IDENTITY, d[2]))
+	skel.reset_bone_poses()
+	var bone_idx := {}
+	for i in skel.get_bone_count():
+		bone_idx[skel.get_bone_name(i)] = i
+	# --- skinned copy of the body mesh -------------------------------------------
+	var am := ArrayMesh.new()
+	var bn := body.basis
+	for si in body.mesh.get_surface_count():
+		var arr3 := body.mesh.surface_get_arrays(si)
+		var verts: PackedVector3Array = arr3[Mesh.ARRAY_VERTEX]
+		var norms: Variant = arr3[Mesh.ARRAY_NORMAL]
+		var nv := verts.size()
+		var nverts := PackedVector3Array()
+		nverts.resize(nv)
+		var nnorms := PackedVector3Array()
+		var bones := PackedInt32Array()
+		bones.resize(nv * 4)
+		var weights := PackedFloat32Array()
+		weights.resize(nv * 4)
+		if norms != null:
+			nnorms.resize(nv)
+		for i in nv:
+			var p3: Vector3 = bxf * verts[i]
+			nverts[i] = p3
+			if norms != null:
+				nnorms[i] = (bxf.basis * (norms as PackedVector3Array)[i]).normalized()
+			var sg := 1.0 if p3.x >= 0.0 else -1.0
+			var sd2 := "Left" if sg > 0.0 else "Right"
+			var ax := absf(p3.x)
+			var torso := "Hips"
+			if p3.y >= chest_y:
+				torso = "Chest"
+			elif p3.y >= spine_y - H * 0.04:
+				torso = "Spine"
+			var arm_w := 0.0
+			if absf(p3.y - arm_y) < H * 0.14 and ax > sx * 0.55:
+				arm_w = smoothstep(sx * 0.55, sx * 1.15, ax)
+			var ids := [bone_idx[torso], 0, 0, 0]
+			var ws := [1.0, 0.0, 0.0, 0.0]
+			if arm_w > 0.0:
+				var t := (ax - sx) / maxf(ex - sx, 0.0001)
+				var fore := smoothstep(0.40, 0.52, t)
+				var hand := smoothstep(0.86, 0.93, t)
+				ids = [bone_idx[sd2 + "UpperArm"], bone_idx[sd2 + "ForeArm"], bone_idx[sd2 + "Hand"], bone_idx[torso]]
+				ws = [arm_w * (1.0 - fore), arm_w * fore * (1.0 - hand), arm_w * fore * hand, 1.0 - arm_w]
+			for k in 4:
+				bones[i * 4 + k] = ids[k]
+				weights[i * 4 + k] = ws[k]
+		arr3[Mesh.ARRAY_VERTEX] = nverts
+		if norms != null:
+			arr3[Mesh.ARRAY_NORMAL] = nnorms
+		arr3[Mesh.ARRAY_TANGENT] = null
+		arr3[Mesh.ARRAY_BONES] = bones
+		arr3[Mesh.ARRAY_WEIGHTS] = weights
+		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr3)
+		am.surface_set_material(am.get_surface_count() - 1, body.get_active_material(si))
+	var skin := Skin.new()
+	for i in skel.get_bone_count():
+		skin.add_named_bind(skel.get_bone_name(i), skel.get_bone_global_pose(i).affine_inverse())
+	var smi := MeshInstance3D.new()
+	smi.name = "BodySkinned"
+	smi.mesh = am
+	smi.skin = skin
+	smi.extra_cull_margin = 2.0
+	holder.add_child(smi)
+	smi.skeleton = smi.get_path_to(skel)
+	body.visible = false
+	# rigid parts follow bones: head/hair/eyes -> Head, everything else -> Chest
+	var attach := {}
+	for mi2 in meshes:
+		var m2: MeshInstance3D = mi2
+		if m2 == body:
+			continue
+		var nl := m2.name.to_lower()
+		var bname := "Head" if (nl.contains("head") or nl.contains("hair") or nl.contains("eye") or nl.contains("face") or nl.contains("brow") or nl.contains("ear")) else "Chest"
+		if not attach.has(bname):
+			var ba := BoneAttachment3D.new()
+			ba.name = "Attach_" + bname
+			skel.add_child(ba)
+			ba.bone_name = bname
+			ba.transform = skel.get_bone_global_pose(skel.find_bone(bname))
+			attach[bname] = ba
+		m2.reparent(attach[bname], true)
+	return {"skeleton": skel}
 
 
 ## Rig-less models (e.g. separate Head/Hair/Eyes meshes): build a pivot so the
@@ -530,6 +881,115 @@ func has_morph(canon: String) -> bool:
 
 func mouth_open() -> float:
 	return maxf(get_morph("jawOpen"), maxf(get_morph("aa") * 0.9, maxf(get_morph("oh") * 0.8, get_morph("ee") * 0.45)))
+
+
+# ============================================================== outfit ====
+## Toggle separate mesh surfaces (shoes, outerwear, accessories ...). Models whose
+## clothes are baked into one body mesh only expose what is really separate.
+
+const OUTFIT_LLM_KEYS := ["shoe", "sock", "boot", "hat", "cap", "ribbon", "glass", "scarf", "glove", "bag", "accessor", "jacket", "coat", "hood", "parka", "cape", "mask", "bow", "band", "ear", "tail"]
+const OUTFIT_PROTECTED := ["skin", "face", "eye", "brow", "mouth", "lash", "iris", "highlight", "tongue", "teeth"]
+var _hidden_mat: ShaderMaterial = null
+var _outfit_parts: Array = []
+
+
+func _get_hidden_mat() -> ShaderMaterial:
+	if _hidden_mat == null:
+		var sh := Shader.new()
+		sh.code = "shader_type spatial;\nrender_mode unshaded;\nvoid fragment() { discard; }\n"
+		_hidden_mat = ShaderMaterial.new()
+		_hidden_mat.shader = sh
+	return _hidden_mat
+
+
+func _pretty_part(mesh_name: String, mat_name: String) -> String:
+	var n := mat_name if mat_name != "" else mesh_name
+	n = n.replace(" (Instance)", "")
+	var bits := n.split("_")
+	var keep := PackedStringArray()
+	for b in bits:
+		var bl := b.to_lower()
+		if b.is_valid_int() or bl == "n00" or bl == "cloth" or bl == "skin" or bl == "face" or bl == "hair" and bits.size() > 2:
+			continue
+		keep.append(b)
+	var out := " ".join(keep).strip_edges()
+	return out if out != "" else n
+
+
+func _build_outfit_parts() -> void:
+	_outfit_parts.clear()
+	if current.is_empty():
+		return
+	for mi in current.get("meshes", []):
+		var m: MeshInstance3D = mi
+		if m.mesh == null or not is_instance_valid(m):
+			continue
+		for si in m.mesh.get_surface_count():
+			var mat := m.get_active_material(si)
+			var mname := mat.resource_name if mat != null else ""
+			var low := (str(m.name) + " " + mname).to_lower()
+			var core := false
+			for k in OUTFIT_PROTECTED:
+				if low.contains(k):
+					core = true
+			var llm := false
+			for k2 in OUTFIT_LLM_KEYS:
+				if low.contains(k2):
+					llm = true
+			_outfit_parts.append({"id": "%s#%d" % [m.name, si], "label": _pretty_part(str(m.name), mname),
+				"mesh": m, "surface": si, "hidden": false, "core": core, "llm": llm and not core})
+	var saved: Dictionary = api.cfg.get("outfit", {}).get(str(current.get("id", "")), {})
+	for part in _outfit_parts:
+		if saved.get(part.id, false):
+			_apply_part(part, true)
+
+
+func outfit_parts() -> Array:
+	return _outfit_parts
+
+
+func _apply_part(part: Dictionary, hidden: bool) -> void:
+	var m: MeshInstance3D = part.mesh
+	if not is_instance_valid(m):
+		return
+	m.set_surface_override_material(int(part.surface), _get_hidden_mat() if hidden else null)
+	part["hidden"] = hidden
+
+
+func set_part_hidden(id: String, hidden: bool) -> void:
+	for part in _outfit_parts:
+		if part.id == id:
+			_apply_part(part, hidden)
+	var all: Dictionary = api.cfg.get("outfit", {})
+	var mid := str(current.get("id", ""))
+	var cur: Dictionary = all.get(mid, {})
+	cur[id] = hidden
+	all[mid] = cur
+	api.set_value("outfit", all)
+
+
+func llm_outfit_names() -> PackedStringArray:
+	var out := PackedStringArray()
+	for part in _outfit_parts:
+		if part.llm and not out.has(part.label.to_lower()):
+			out.append(part.label.to_lower())
+	return out
+
+
+## arg "keyword|on" or "keyword|off". Only accessory / outerwear / footwear parts.
+func llm_outfit(arg: String) -> bool:
+	var bits := arg.split("|")
+	if bits.size() < 1:
+		return false
+	var key := bits[0].strip_edges().to_lower()
+	var state := bits[1].strip_edges().to_lower() if bits.size() > 1 else "toggle"
+	var changed := false
+	for part in _outfit_parts:
+		if part.llm and key != "" and part.label.to_lower().contains(key):
+			var hide: bool = (state == "off" or state == "remove" or state == "hide") if state != "toggle" else not part.hidden
+			set_part_hidden(part.id, hide)
+			changed = true
+	return changed
 
 
 # ====================================================== mouth overlay ====

@@ -31,7 +31,7 @@ const DEFAULTS := {
 	"proactive": true,
 	"active_model": "",
 	"flip_facing": false,
-	"ragdoll": true,
+	"ragdoll": false,
 }
 
 var cfg: Dictionary = DEFAULTS.duplicate(true)

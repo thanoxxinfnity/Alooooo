@@ -23,6 +23,8 @@ const STOP_PHRASES := ["chup ho ja", "chup ho jao", "chup ho jaa", "chup kar", "
 var api: APIClient
 var actions: AndroidActions
 var tts: TTSAndLipSync
+var models: ModelManager
+var _touch_log: Array = []
 
 var history: Array = []
 var memory: Array = []
@@ -46,7 +48,8 @@ func _ready() -> void:
 	_re_stray.compile("\\[(?:ACTION|MEMORY|EVENT)[^\\]]*\\]")
 
 
-func setup(p_api: APIClient, p_actions: AndroidActions, p_tts: TTSAndLipSync) -> void:
+func setup(p_api: APIClient, p_actions: AndroidActions, p_tts: TTSAndLipSync, p_models: ModelManager = null) -> void:
+	models = p_models
 	api = p_api
 	actions = p_actions
 	tts = p_tts
@@ -181,23 +184,45 @@ func submit_text(text: String, source: String = "typed") -> void:
 	await _ask("")
 
 
+## Instinctive reaction (works without any API): region + force + how often.
+func local_touch_emotion(region: String, strength: float) -> String:
+	var now := Time.get_ticks_msec() / 1000.0
+	_touch_log.append(now)
+	while not _touch_log.is_empty() and now - float(_touch_log[0]) > 8.0:
+		_touch_log.remove_at(0)
+	var n := _touch_log.size()
+	if n >= 4 or strength > 2.4:
+		return "angry"
+	if region.contains("face") or region.contains("head"):
+		return "shy" if n <= 1 else ("happy" if n == 2 else "angry")
+	if region.contains("arm"):
+		return "happy" if n <= 1 else "surprised"
+	if region.contains("chest") or region.contains("stomach") or region.contains("back") or region.contains("neck"):
+		return "surprised" if n <= 1 else "angry"
+	return "surprised"
+
+
 func on_touch(region: String, strength: float) -> void:
 	var now := Time.get_ticks_msec() / 1000.0
-	if now - _last_touch < 2.5:
-		return
-	_last_touch = now
+	var local := local_touch_emotion(region, strength)
+	emotion_changed.emit(local)
 	_silence = 0.0
-	emotion_changed.emit("surprised")
 	if tts.is_speaking():
 		interrupt_speech("user touched me")
-	if busy:
+	if now - _last_touch < 2.5 or busy:
+		_neutral_in = 4.0
+		return
+	_last_touch = now
+	if not api.is_configured():
+		status.emit("Touch reaction works offline. To make her talk back, add your AI key in Setup.")
+		_neutral_in = 4.0
 		return
 	var force := "gentle"
 	if strength > 2.2:
 		force = "hard"
 	elif strength > 1.2:
 		force = "firm"
-	_add_entry("event", "The user touched / pushed my %s on the screen (%s force)." % [region, force])
+	_add_entry("event", "The user touched / pushed my %s on the screen (%s force). My instinctive reaction: %s." % [region, force, local])
 	await _ask("")
 
 
@@ -226,6 +251,8 @@ func build_system_prompt() -> String:
 	lines.append("OUTPUT FORMAT (strict):")
 	lines.append("1. Begin EVERY reply with exactly one emotion tag: [neutral] [happy] [thinking] [angry] [shy] [surprised].")
 	lines.append("2. When the user clearly wants an action, append action tags after your sentence: [ACTION:OPEN_CHROME|search text or website] opens Google Chrome; [ACTION:OPEN_YOUTUBE|search text] opens YouTube search; [ACTION:SAVE_NOTE|note text] saves a note. Say briefly what you are doing.")
+	if models != null and not models.llm_outfit_names().is_empty():
+		lines.append("   Outfit control: [ACTION:OUTFIT|part|on] or [ACTION:OUTFIT|part|off] puts on / takes off one of your own items: %s. Use it when the user asks or when it fits the moment; never remove anything else." % ", ".join(models.llm_outfit_names()))
 	lines.append("3. When the user tells you a lasting personal fact (name, likes, plans, people, routines), append [MEMORY:short fact in third person].")
 	lines.append("")
 	lines.append("EVENTS: user-role messages that start with [EVENT] are system events, not typed by the user. A touch event means the user physically poked or pushed that body part of your avatar: react in character, usually [surprised], and [angry] or [shy] if it fits your personality and the force/place. A silence event means you should start talking on your own. An interruption event means the user cut you off while you were talking: briefly and naturally acknowledge it on your next reply.")
@@ -276,6 +303,7 @@ func _ask(transient: String) -> void:
 	thinking_changed.emit(false)
 	if not res.ok:
 		status.emit(str(res.error))
+		_add_entry("error", str(res.error))
 		emotion_changed.emit("neutral")
 		return
 	_handle_reply(str(res.text))

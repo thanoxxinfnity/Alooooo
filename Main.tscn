@@ -22,7 +22,7 @@ sky_material = SubResource("sky_mat")
 background_mode = 2
 sky = SubResource("sky_res")
 ambient_light_source = 3
-ambient_light_energy = 0.75
+ambient_light_energy = 0.5
 tonemap_mode = 2
 
 [sub_resource type="CylinderMesh" id="floor_mesh"]

@@ -3,6 +3,7 @@ extends Node
 ## Parses [ACTION:KIND|arg] tags emitted by the LLM and executes them.
 
 signal action_executed(kind: String, arg: String, ok: bool)
+signal outfit_requested(arg: String)
 
 const NOTES_PATH := "user://myra_notes.txt"
 
@@ -38,6 +39,9 @@ func execute(kind: String, arg: String) -> bool:
 			ok = open_youtube(arg)
 		"SAVE_NOTE":
 			ok = save_note(arg)
+		"OUTFIT":
+			outfit_requested.emit(arg)
+			ok = true
 		_:
 			push_warning("Unknown action: " + kind)
 	action_executed.emit(kind, arg, ok)

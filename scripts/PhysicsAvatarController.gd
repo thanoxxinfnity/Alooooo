@@ -67,6 +67,26 @@ const ANIMS := {
 		"pose_forearm_l": [[0.0, 1.0], [1.2, 1.0]],
 		"pose_forearm_r": [[0.0, 1.0], [1.2, 1.0]],
 	}},
+	"Surprised": {"len": 1.4, "tracks": {
+		"pose_head_pitch": [[0.0, -0.14], [0.7, -0.1], [1.4, -0.14]],
+		"pose_chest_pitch": [[0.0, -0.08], [1.4, -0.08]],
+		"pose_shoulder_l": [[0.0, 0.22], [1.4, 0.22]],
+		"pose_shoulder_r": [[0.0, 0.22], [1.4, 0.22]],
+		"pose_arm_swing_l": [[0.0, 0.25], [0.7, 0.3], [1.4, 0.25]],
+		"pose_arm_swing_r": [[0.0, 0.25], [0.7, 0.3], [1.4, 0.25]],
+		"pose_forearm_l": [[0.0, 0.7], [1.4, 0.7]],
+		"pose_forearm_r": [[0.0, 0.7], [1.4, 0.7]],
+	}},
+	"Happy": {"len": 1.6, "tracks": {
+		"pose_hip_roll": [[0.0, 0.0], [0.4, 0.06], [0.8, 0.0], [1.2, -0.06], [1.6, 0.0]],
+		"pose_head_roll": [[0.0, 0.08], [0.8, -0.08], [1.6, 0.08]],
+		"pose_head_pitch": [[0.0, -0.03], [0.8, -0.07], [1.6, -0.03]],
+		"pose_arm_swing_l": [[0.0, 0.15], [0.8, 0.3], [1.6, 0.15]],
+		"pose_arm_swing_r": [[0.0, 0.3], [0.8, 0.15], [1.6, 0.3]],
+		"pose_forearm_l": [[0.0, 0.5], [0.8, 0.8], [1.6, 0.5]],
+		"pose_forearm_r": [[0.0, 0.8], [0.8, 0.5], [1.6, 0.8]],
+		"pose_chest_pitch": [[0.0, 0.0], [0.4, -0.02], [0.8, 0.0], [1.2, -0.02], [1.6, 0.0]],
+	}},
 	"Shy": {"len": 5.0, "tracks": {
 		"pose_head_pitch": [[0.0, 0.25], [2.5, 0.3], [5.0, 0.25]],
 		"pose_head_roll": [[0.0, 0.12], [2.5, 0.07], [5.0, 0.12]],
@@ -119,7 +139,8 @@ var _info: Dictionary = {}
 var _holder: Node3D
 var _skel: Skeleton3D
 var _bone_map: Dictionary = {}
-var _rest: Array = []                 # Transform3D local rest per bone
+var _rest: Array = []                 # Transform3D local neutral pose per bone (pose at load)
+var _rest_g: Array = []               # Transform3D global neutral pose per bone (skeleton space)
 var _rest_q: Array = []               # Quaternion local rest per bone
 var _parent: PackedInt32Array = PackedInt32Array()
 var _lax: Dictionary = {}             # bone idx -> [axisX, axisY, axisZ] in bone-local space
@@ -246,8 +267,10 @@ func _desired_state() -> String:
 			return "Angry"
 		"shy":
 			return "Shy"
-		"surprised", "happy":
-			return "Talking" if speaking else "Idle_2"
+		"surprised":
+			return "Surprised"
+		"happy":
+			return "Talking" if speaking else "Happy"
 		_:
 			if speaking:
 				return "Talking"
@@ -289,8 +312,10 @@ func attach_model(info: Dictionary) -> void:
 	_rest.clear()
 	_rest_q.clear()
 	_parent = PackedInt32Array()
+	_rest_g.clear()
 	for i in n:
-		var r := _skel.get_bone_rest(i)
+		var r := _skel.get_bone_pose(i)      # the pose the mesh is displayed in at load
+		_rest_g.append(_skel.get_bone_global_pose(i))
 		_rest.append(r)
 		_rest_q.append(r.basis.orthonormalized().get_rotation_quaternion())
 		_parent.append(_skel.get_bone_parent(i))
@@ -307,6 +332,7 @@ func _teardown() -> void:
 	_sim = null
 	_proxy = null
 	_rest.clear()
+	_rest_g.clear()
 	_rest_q.clear()
 	_lax.clear()
 	_arm_base.clear()
@@ -323,7 +349,7 @@ func _teardown() -> void:
 func _prepare_axes() -> void:
 	var s2a_inv := _a2s.inverse()
 	for i in _skel.get_bone_count():
-		var g: Basis = _skel.get_bone_global_rest(i).basis.orthonormalized()
+		var g: Basis = (_rest_g[i] as Transform3D).basis.orthonormalized()
 		_lax[i] = _axes_for(g, s2a_inv)
 
 
@@ -337,7 +363,7 @@ func _axes_for(conj: Basis, s2a_inv: Basis) -> Array:
 
 
 func _rest_global_origin_av(i: int) -> Vector3:
-	return _a2s * _skel.get_bone_global_rest(i).origin
+	return _a2s * (_rest_g[i] as Transform3D).origin
 
 
 func _compute_arm_bases() -> void:
@@ -362,12 +388,12 @@ func _compute_arm_bases() -> void:
 		var r_u_s := Basis.IDENTITY
 		if ang_u > 0.004 and axis_u_av.is_finite():
 			var axis_u_s := (s2a_inv * axis_u_av).normalized()
-			var bg_u: Basis = _skel.get_bone_global_rest(ui).basis.orthonormalized()
+			var bg_u: Basis = (_rest_g[ui] as Transform3D).basis.orthonormalized()
 			_arm_base[ui] = Basis((bg_u.inverse() * axis_u_s).normalized(), ang_u)
 			r_u_s = Basis(axis_u_s, ang_u)
 		# forearm: slight natural elbow bend, aimed in avatar space
 		var hi: int = _bone_map.get(side_name + "Hand", -1)
-		var bg_f: Basis = _skel.get_bone_global_rest(fi).basis.orthonormalized()
+		var bg_f: Basis = (_rest_g[fi] as Transform3D).basis.orthonormalized()
 		var conj_f: Basis = (r_u_s * bg_f).orthonormalized()
 		_lax[fi] = _axes_for(conj_f, s2a_inv)
 		if hi >= 0:
@@ -415,11 +441,15 @@ func _build_ragdoll() -> void:
 		var dir_local := Vector3.UP
 		var child := _first_child(idx)
 		if child >= 0:
-			var co: Vector3 = _skel.get_bone_rest(child).origin
+			var co: Vector3 = (_rest[child] as Transform3D).origin
 			if co.length() > 0.001:
 				length = co.length()
 				dir_local = co.normalized()
-		var radius := clampf(length * 0.45, 0.025, 0.09)
+		var radius := clampf(length * 0.7, 0.05, 0.13)
+		if canon == "Spine" or canon == "Chest" or canon == "UpperChest":
+			radius = maxf(radius, 0.11)
+		elif canon == "Head":
+			radius = maxf(radius, 0.1)
 		var pb := PhysicalBone3D.new()
 		pb.name = "PB_" + canon
 		pb.set_meta("canon", canon)
@@ -462,7 +492,7 @@ func _first_child(idx: int) -> int:
 func _start_ragdoll_deferred() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
-	set_ragdoll_enabled(bool(api.cfg.get("ragdoll", true)))
+	set_ragdoll_enabled(bool(api.cfg.get("ragdoll", false)))
 
 
 func set_ragdoll_enabled(on: bool) -> void:
@@ -546,7 +576,7 @@ func _reset_ragdoll() -> void:
 	ragdoll_running = false
 	await get_tree().process_frame
 	if _sim != null:
-		set_ragdoll_enabled(bool(api.cfg.get("ragdoll", true)))
+		set_ragdoll_enabled(bool(api.cfg.get("ragdoll", false)))
 
 
 # ======================================================= touch / poke ====
@@ -748,7 +778,7 @@ func _update_look(delta: float) -> void:
 	var head_w := Vector3.ZERO
 	var pv: Node3D = _info.get("head_pivot")
 	if _skel != null and head_idx >= 0:
-		head_w = _skel.global_transform * _skel.get_bone_global_rest(head_idx).origin
+		head_w = _skel.global_transform * (_rest_g[head_idx] as Transform3D).origin
 	elif pv != null:
 		head_w = pv.global_position
 	else:

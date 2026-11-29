@@ -1,4 +1,4 @@
-[gd_resource type="AudioBusLayout" load_steps=3 format=3]
+[gd_resource type="AudioBusLayout" load_steps=3 format=3 uid="uid://p1817efar7f1"]
 
 [sub_resource type="AudioEffectSpectrumAnalyzer" id="AudioEffectSpectrumAnalyzer_voice"]
 buffer_length = 0.1
@@ -6,12 +6,6 @@ buffer_length = 0.1
 [sub_resource type="AudioEffectRecord" id="AudioEffectRecord_mic"]
 
 [resource]
-bus/0/name = &"Master"
-bus/0/solo = false
-bus/0/mute = false
-bus/0/bypass_fx = false
-bus/0/volume_db = 0.0
-bus/0/send = &""
 bus/1/name = &"VoiceBus"
 bus/1/solo = false
 bus/1/mute = false

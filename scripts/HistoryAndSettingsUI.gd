@@ -41,6 +41,10 @@ var _model_group := ButtonGroup.new()
 var _voice_bar: HBoxContainer
 var _voice_group := ButtonGroup.new()
 var _proactive_chk: CheckButton
+var _quick: PanelContainer
+var _bubble_err := false
+var _outfit_box: VBoxContainer
+var _outfit_all: CheckButton
 var _kb_pad := -1
 var _safe_top := 0
 
@@ -118,7 +122,8 @@ func setup(p_api: APIClient, p_models: ModelManager, p_tts: TTSAndLipSync, p_bra
 	models.slots_changed.connect(_refresh_slots)
 	models.model_equipped.connect(func(_i: Dictionary) -> void:
 		_refresh_slots()
-		_refresh_rig())
+		_refresh_rig()
+		_refresh_outfit())
 	models.model_failed.connect(func(_id: String, why: String) -> void: toast(why, 5.0))
 	models.busy_changed.connect(_on_busy)
 	tts.preset_changed.connect(func(_p: Dictionary) -> void: _sync_voice_ui())
@@ -138,7 +143,7 @@ func setup(p_api: APIClient, p_models: ModelManager, p_tts: TTSAndLipSync, p_bra
 	_refresh_history()
 	_refresh_memory()
 	_flip_chk.button_pressed = bool(api.cfg.get("flip_facing", false))
-	_ragdoll_chk.button_pressed = bool(api.cfg.get("ragdoll", true))
+	_ragdoll_chk.button_pressed = bool(api.cfg.get("ragdoll", false))
 	_set_status("Ready")
 
 
@@ -265,40 +270,50 @@ func _build_hud() -> void:
 	col.add_theme_constant_override("separation", 10)
 	_layout.add_child(col)
 
-	# --- top: status + drawer buttons
+	# --- top: persona pill + buttons
 	var top := _hb()
 	_ignore(top)
 	col.add_child(top)
-	_status = _lbl("...", C_TEXT, 30)
+	var pill := PanelContainer.new()
+	pill.add_theme_stylebox_override("panel", _style(Color(0.07, 0.07, 0.14, 0.72), 40, C_BORDER, 1))
+	pill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top.add_child(pill)
+	_status = _lbl("...", C_TEXT, 28)
 	_status.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	top.add_child(_status)
+	pill.add_child(_status)
+	top.add_child(_btn("Quick", func() -> void: _quick.visible = not _quick.visible, 76))
 	top.add_child(_btn("Chat", func() -> void: open_history(0), 76))
-	top.add_child(_btn("Mind", func() -> void: open_history(1), 76))
 	top.add_child(_btn("Setup", func() -> void: open_settings(0), 76))
 
+	# --- quick panel (collapsed by default): model + voice switch + auto-think
+	_quick = PanelContainer.new()
+	_quick.visible = false
+	col.add_child(_quick)
+	var qv := _vb()
+	_quick.add_child(qv)
+	qv.add_child(_lbl("Character", C_DIM, 24))
+	var msc := ScrollContainer.new()
+	msc.custom_minimum_size = Vector2(0, 92)
+	msc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	qv.add_child(msc)
+	_model_bar = HBoxContainer.new()
+	msc.add_child(_model_bar)
+	qv.add_child(_lbl("Voice", C_DIM, 24))
+	var vsc := ScrollContainer.new()
+	vsc.custom_minimum_size = Vector2(0, 92)
+	vsc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	qv.add_child(vsc)
+	_voice_bar = HBoxContainer.new()
+	vsc.add_child(_voice_bar)
 	_proactive_chk = CheckButton.new()
-	_proactive_chk.text = "Auto-think (15 s silence)"
+	_proactive_chk.text = "Talk on her own when quiet (15 s)"
 	_proactive_chk.add_theme_font_size_override("font_size", 26)
 	_proactive_chk.toggled.connect(func(on: bool) -> void:
 		if brain != null:
 			brain.set_proactive(on))
-	col.add_child(_proactive_chk)
-
-	# --- model switcher bar
-	var msc := ScrollContainer.new()
-	msc.custom_minimum_size = Vector2(0, 92)
-	msc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	col.add_child(msc)
-	_model_bar = HBoxContainer.new()
-	msc.add_child(_model_bar)
-
-	# --- voice quick switch
-	var vsc := ScrollContainer.new()
-	vsc.custom_minimum_size = Vector2(0, 92)
-	vsc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	col.add_child(vsc)
-	_voice_bar = HBoxContainer.new()
-	vsc.add_child(_voice_bar)
+	qv.add_child(_proactive_chk)
 
 	var spacer := Control.new()
 	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -376,7 +391,19 @@ func _on_thinking(t: bool) -> void:
 
 func _on_brain_status(t: String) -> void:
 	if t != "":
+		_show_bubble("Problem: " + t, true)
 		toast(t, 6.0)
+
+
+func _show_bubble(text: String, is_err: bool) -> void:
+	_subtitle.text = text
+	_subtitle_panel.visible = true
+	_subtitle_panel.modulate.a = 1.0
+	_bubble_err = is_err
+	if is_err:
+		_subtitle_panel.add_theme_stylebox_override("panel", _style(Color(0.35, 0.07, 0.1, 0.88), 30, Color(1, 0.35, 0.4, 0.8), 2))
+	else:
+		_subtitle_panel.remove_theme_stylebox_override("panel")
 
 
 func _on_busy(text: String) -> void:
@@ -396,15 +423,13 @@ func _on_emotion(e: String) -> void:
 
 
 func _on_reply(text: String, _emotion: String) -> void:
-	_subtitle.text = text
-	_subtitle_panel.visible = true
-	_subtitle_panel.modulate.a = 1.0
+	_show_bubble(text, false)
 
 
 func _fade_subtitle_later() -> void:
 	var t := _subtitle.text
 	await get_tree().create_timer(7.0).timeout
-	if _subtitle.text == t and not tts.is_speaking():
+	if _subtitle.text == t and not tts.is_speaking() and not _bubble_err:
 		var tw := create_tween()
 		tw.tween_property(_subtitle_panel, "modulate:a", 0.0, 0.5)
 		await tw.finished
@@ -686,6 +711,8 @@ func _make_msg_row(e: Dictionary) -> Control:
 		tint = Color(0.16, 0.26, 0.4, 0.8)
 	elif role == "event":
 		tint = Color(0.15, 0.15, 0.18, 0.7)
+	elif role == "error":
+		tint = Color(0.35, 0.08, 0.1, 0.8)
 	pc.add_theme_stylebox_override("panel", _style(tint, 24, C_BORDER, 1))
 	var v := _vb()
 	pc.add_child(v)
@@ -694,6 +721,8 @@ func _make_msg_row(e: Dictionary) -> Control:
 		who = "%s [%s]" % [tts.get_persona().name, str(e.get("emotion", ""))]
 	elif role == "event":
 		who = "Event"
+	elif role == "error":
+		who = "Problem"
 	v.add_child(_lbl("%s  %s" % [who, str(e.get("time", ""))], C_DIM, 24))
 	v.add_child(_lbl(str(e.text), C_TEXT, 30))
 	if role == "assistant":
@@ -723,6 +752,17 @@ func _refresh_memory() -> void:
 
 # ============================================================== settings ====
 
+func _section(page: VBoxContainer, title: String) -> VBoxContainer:
+	var pc := PanelContainer.new()
+	pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pc.add_theme_stylebox_override("panel", _style(Color(1, 1, 1, 0.05), 26, C_BORDER, 1))
+	page.add_child(pc)
+	var inner := _vb()
+	pc.add_child(inner)
+	inner.add_child(_lbl(title, C_ACCENT.lightened(0.35), 30))
+	return inner
+
+
 func _tab_page(tabs: TabContainer, title: String) -> VBoxContainer:
 	var sc := ScrollContainer.new()
 	sc.name = title
@@ -745,13 +785,15 @@ func _build_settings_drawer() -> void:
 	_build_api_tab(_tab_page(_set_tabs, "API"))
 	_build_voice_tab(_tab_page(_set_tabs, "Voice"))
 	_build_avatar_tab(_tab_page(_set_tabs, "Avatar"))
+	_build_outfit_tab(_tab_page(_set_tabs, "Outfit"))
 	_build_male_tab(_tab_page(_set_tabs, "Male 3D"))
 
 
 # ---- API tab -------------------------------------------------------------
 
 func _build_api_tab(v: VBoxContainer) -> void:
-	v.add_child(_lbl("LLM (OpenAI-compatible /v1/chat/completions)", Color.WHITE, 32))
+	var page := v
+	v = _section(page, "Language model")
 	var pr := _hb()
 	v.add_child(pr)
 	for pname in PROVIDERS.keys():
@@ -771,23 +813,25 @@ func _build_api_tab(v: VBoxContainer) -> void:
 	_opt_models.item_selected.connect(func(i: int) -> void: _f_model.text = _opt_models.get_item_text(i))
 	mr.add_child(_opt_models)
 	mr.add_child(_btn("Fetch models", _on_fetch_models, 84))
-	v.add_child(_lbl("Custom HTTP headers", Color.WHITE, 32))
+	v = _section(page, "Custom HTTP headers")
 	_hdr_box = _vb()
 	v.add_child(_hdr_box)
 	v.add_child(_btn("+ Add header", func() -> void: _add_header_row("", ""), 76))
-	v.add_child(_lbl("Sketchfab (male model browser / downloads)", Color.WHITE, 32))
+	v = _section(page, "Sketchfab")
 	_f_sketch = _edit("Sketchfab API token", "", true)
 	v.add_child(_f_sketch)
-	v.add_child(_lbl("Whisper speech-to-text (multipart .wav upload)", Color.WHITE, 32))
+	v = _section(page, "Voice input (Whisper)")
 	_f_wurl = _edit("Endpoint, e.g. https://api.groq.com/openai/v1/audio/transcriptions")
 	v.add_child(_f_wurl)
 	_f_wkey = _edit("Whisper API key", "", true)
 	v.add_child(_f_wkey)
 	_f_wmodel = _edit("Whisper model, e.g. whisper-1 / whisper-large-v3")
 	v.add_child(_f_wmodel)
+	v = _section(page, "Save & test")
 	v.add_child(_btn("Save settings", func() -> void:
 		_save_api_fields()
-		_api_status.text = "Saved to user://myra_config.json"))
+		_api_status.text = "Saved."))
+	v.add_child(_btn("Test connection", _on_test_connection))
 	_api_status = _lbl("", C_DIM, 26)
 	v.add_child(_api_status)
 
@@ -854,6 +898,16 @@ func _save_api_fields() -> void:
 	api.save_config()
 
 
+func _on_test_connection() -> void:
+	_save_api_fields()
+	_api_status.text = "Testing ..."
+	var res: Dictionary = await api.chat([{"role": "user", "content": "Reply with the single word OK."}], 16, 0.0)
+	if res.ok:
+		_api_status.text = "Connected. Model replied: " + str(res.text).strip_edges().substr(0, 60)
+	else:
+		_api_status.text = "Failed: " + str(res.error)
+
+
 func _on_fetch_models() -> void:
 	_save_api_fields()
 	_api_status.text = "Fetching models..."
@@ -875,9 +929,10 @@ func _on_fetch_models() -> void:
 # ---- Voice tab -----------------------------------------------------------
 
 func _build_voice_tab(v: VBoxContainer) -> void:
+	var page := v
 	_voice_info = _lbl("", C_DIM, 26)
 	v.add_child(_voice_info)
-	v.add_child(_lbl("Voice presets (Google Speech Services)", Color.WHITE, 32))
+	v = _section(page, "Voice presets")
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -912,7 +967,7 @@ func _build_voice_tab(v: VBoxContainer) -> void:
 	_sl_rate.custom_minimum_size.y = 60
 	_sl_rate.value_changed.connect(func(_x: float) -> void: _on_sliders())
 	v.add_child(_sl_rate)
-	v.add_child(_lbl("System voice for the active preset", Color.WHITE, 30))
+	v = _section(page, "System voice")
 	_opt_voice = OptionButton.new()
 	_opt_voice.custom_minimum_size.y = 84
 	_opt_voice.item_selected.connect(func(i: int) -> void:
@@ -921,7 +976,7 @@ func _build_voice_tab(v: VBoxContainer) -> void:
 	v.add_child(_opt_voice)
 	v.add_child(_btn("Test voice", func() -> void:
 		tts.speak("Hello, main %s hoon. Yeh meri awaaz hai." % tts.current_preset.name)))
-	v.add_child(_lbl("Custom HTTP TTS (optional, OpenAI /audio/speech style)", Color.WHITE, 30))
+	v = _section(page, "Custom HTTP TTS (optional)")
 	_custom_chk = CheckButton.new()
 	_custom_chk.text = "Use custom HTTP TTS instead of system voices"
 	_custom_chk.add_theme_font_size_override("font_size", 26)
@@ -948,12 +1003,13 @@ func _on_sliders() -> void:
 # ---- Avatar tab ----------------------------------------------------------
 
 func _build_avatar_tab(v: VBoxContainer) -> void:
+	var page := v
 	_avatar_busy = _lbl("", C_ACCENT, 28)
 	v.add_child(_avatar_busy)
-	v.add_child(_lbl("Models", Color.WHITE, 32))
+	v = _section(page, "Characters")
 	_slot_box = _vb()
 	v.add_child(_slot_box)
-	v.add_child(_lbl("Import a downloaded .glb", Color.WHITE, 32))
+	v = _section(page, "Import a downloaded .glb")
 	_import_target = OptionButton.new()
 	_import_target.custom_minimum_size.y = 84
 	for t in ["Save as Female 1 slot", "Save as Female 2 slot", "Save as new Female", "Save as Male"]:
@@ -965,6 +1021,7 @@ func _build_avatar_tab(v: VBoxContainer) -> void:
 	r.add_child(_btn("Scan Downloads", _on_scan_downloads, 84))
 	_dl_box = _vb()
 	v.add_child(_dl_box)
+	v = _section(page, "Display & physics")
 	_flip_chk = CheckButton.new()
 	_flip_chk.text = "Flip facing (model looks away)"
 	_flip_chk.toggled.connect(func(on: bool) -> void:
@@ -972,12 +1029,12 @@ func _build_avatar_tab(v: VBoxContainer) -> void:
 		models.apply_facing())
 	v.add_child(_flip_chk)
 	_ragdoll_chk = CheckButton.new()
-	_ragdoll_chk.text = "Active ragdoll physics"
+	_ragdoll_chk.text = "Active ragdoll physics (experimental)"
 	_ragdoll_chk.toggled.connect(func(on: bool) -> void:
 		api.set_value("ragdoll", on)
 		avatar.set_ragdoll_enabled(on))
 	v.add_child(_ragdoll_chk)
-	v.add_child(_lbl("Rig & lip-sync report", Color.WHITE, 32))
+	v = _section(page, "Rig & lip-sync report")
 	_rig_label = _lbl("", C_DIM, 26)
 	v.add_child(_rig_label)
 	v.add_child(_lbl("Mouth overlay calibration (only used when the model has no blendshapes/jaw)", C_DIM, 24))
@@ -1044,7 +1101,7 @@ func _build_file_dialog() -> void:
 	_fd.use_native_dialog = false
 	_fd.filters = PackedStringArray(["*.glb, *.gltf ; 3D models"])
 	_fd.title = "Pick a .glb / .gltf"
-	_fd.file_selected.connect(_import_path)
+	_fd.file_selected.connect(_do_import)
 	add_child(_fd)
 
 
@@ -1065,10 +1122,10 @@ func _on_scan_downloads() -> void:
 		return
 	for p in found:
 		var path: String = p
-		_dl_box.add_child(_btn(path.get_file(), func() -> void: _import_path(path), 72))
+		_dl_box.add_child(_btn(path.get_file(), func() -> void: _do_import(path), 72))
 
 
-func _import_path(path: String) -> void:
+func _do_import(path: String) -> void:
 	var target: String = ["female_1", "female_2", "female_new", "male"][_import_target.selected]
 	var id := await models.import_file(path, target)
 	if id != "":
@@ -1076,10 +1133,48 @@ func _import_path(path: String) -> void:
 		_clear_children(_dl_box)
 
 
+# ---- Outfit tab ----------------------------------------------------------
+
+func _build_outfit_tab(v: VBoxContainer) -> void:
+	var page := v
+	v = _section(page, "Outfit & accessories")
+	v.add_child(_lbl("Separate parts of the current character (shoes, outerwear, accessories ...). She can also put these on / take them off herself when you ask. Clothes that are baked into the body mesh cannot be split.", C_DIM, 24))
+	_outfit_all = CheckButton.new()
+	_outfit_all.text = "Show all mesh parts (advanced)"
+	_outfit_all.add_theme_font_size_override("font_size", 26)
+	_outfit_all.toggled.connect(func(_on: bool) -> void: _refresh_outfit())
+	v.add_child(_outfit_all)
+	_outfit_box = _vb()
+	v.add_child(_outfit_box)
+
+
+func _refresh_outfit() -> void:
+	if _outfit_box == null or models == null:
+		return
+	_clear_children(_outfit_box)
+	var shown := 0
+	for part in models.outfit_parts():
+		if part.core:
+			continue
+		if not part.llm and not _outfit_all.button_pressed:
+			continue
+		shown += 1
+		var cb := CheckButton.new()
+		cb.text = str(part.label) + ("" if part.llm else "  (%s)" % part.id)
+		cb.add_theme_font_size_override("font_size", 28)
+		cb.button_pressed = not part.hidden
+		var pid: String = part.id
+		cb.toggled.connect(func(on: bool) -> void: models.set_part_hidden(pid, not on))
+		_outfit_box.add_child(cb)
+	if shown == 0:
+		_outfit_box.add_child(_lbl("This character has no separate accessories. Turn on 'Show all mesh parts' to experiment.", C_DIM, 26))
+
+
 # ---- Male Sketchfab tab --------------------------------------------------
 
 func _build_male_tab(v: VBoxContainer) -> void:
-	v.add_child(_lbl("Browse Male 3D Models (Sketchfab)", Color.WHITE, 34))
+	var page := v
+	v = _section(page, "Browse male 3D models (Sketchfab)")
 	v.add_child(_lbl("Downloadable models under %d triangles (safe for 60 FPS). Downloading needs your Sketchfab API token (Setup > API)." % ModelManager.MAX_TRIS, C_DIM, 26))
 	var r := _hb()
 	v.add_child(r)
