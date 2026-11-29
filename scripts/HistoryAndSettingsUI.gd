@@ -45,6 +45,11 @@ var _voice_bar: HBoxContainer
 var _voice_group := ButtonGroup.new()
 var _proactive_chk: CheckButton
 var _quick: PanelContainer
+var _dot: ColorRect
+var _onboard: PanelContainer
+var _speaking := false
+var _thinking := false
+var _last_emotion := "neutral"
 var _bubble_err := false
 var _outfit_box: VBoxContainer
 var _outfit_all: CheckButton
@@ -137,7 +142,15 @@ func setup(p_api: APIClient, p_models: ModelManager, p_tts: TTSAndLipSync, p_bra
 	brain.status.connect(_on_brain_status)
 	brain.history_changed.connect(_on_history_changed)
 	brain.memory_changed.connect(_refresh_memory)
-	tts.speech_finished.connect(func(_c: bool) -> void: _fade_subtitle_later())
+	tts.speech_finished.connect(func(_c: bool) -> void:
+		_speaking = false
+		_refresh_state()
+		_fade_subtitle_later())
+	tts.speech_started.connect(func(_t: String) -> void:
+		_speaking = true
+		_refresh_state())
+	tts.preset_changed.connect(func(_p: Dictionary) -> void: _refresh_state())
+	api.config_changed.connect(_update_onboarding)
 	_proactive_chk.button_pressed = brain.proactive_enabled
 	_load_api_fields()
 	_refresh_slots()
@@ -147,7 +160,8 @@ func setup(p_api: APIClient, p_models: ModelManager, p_tts: TTSAndLipSync, p_bra
 	_refresh_memory()
 	_flip_chk.button_pressed = bool(api.cfg.get("flip_facing", false))
 	_ragdoll_chk.button_pressed = bool(api.cfg.get("ragdoll", false))
-	_set_status("Ready")
+	_refresh_state()
+	_update_onboarding()
 
 
 # ================================================================= theme ====
@@ -191,6 +205,11 @@ func _make_theme() -> Theme:
 	th.set_color("font_color", "PrimaryButton", Color.WHITE)
 	th.set_color("font_hover_color", "PrimaryButton", Color.WHITE)
 	th.set_color("font_pressed_color", "PrimaryButton", Color.WHITE)
+	th.set_type_variation("DangerButton", "Button")
+	th.set_stylebox("normal", "DangerButton", _style(C_ERR, 16, C_ERR, 0))
+	th.set_stylebox("hover", "DangerButton", _style(C_ERR.lightened(0.1), 16, C_ERR, 0))
+	th.set_stylebox("pressed", "DangerButton", _style(C_ERR.darkened(0.15), 16, C_ERR, 0))
+	th.set_color("font_color", "DangerButton", Color.WHITE)
 	th.set_stylebox("normal", "LineEdit", _style(Color(0, 0, 0, 0.30), 16, C_BORDER, 1))
 	th.set_stylebox("focus", "LineEdit", _style(Color(0, 0, 0, 0.38), 16, C_ACCENT, 2))
 	th.set_color("font_color", "LineEdit", C_TEXT)
@@ -324,13 +343,22 @@ func _build_hud() -> void:
 	pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top.add_child(pill)
+	var pill_row := HBoxContainer.new()
+	pill_row.add_theme_constant_override("separation", 12)
+	pill_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pill.add_child(pill_row)
+	_dot = ColorRect.new()
+	_dot.custom_minimum_size = Vector2(16, 16)
+	_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_dot.color = Color(0.3, 0.85, 0.5)
+	pill_row.add_child(_dot)
 	_status = _lbl("...", C_TEXT, 26)
 	_status.autowrap_mode = TextServer.AUTOWRAP_OFF
 	_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_status.clip_text = true
 	_status.custom_minimum_size = Vector2(10, 0)
 	_status.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	pill.add_child(_status)
+	pill_row.add_child(_status)
 	top.add_child(_btn("Quick", func() -> void: _quick.visible = not _quick.visible, 68))
 	top.add_child(_btn("Chat", func() -> void: open_history(0), 68))
 	top.add_child(_btn("Setup", func() -> void: open_settings(0), 68))
@@ -369,6 +397,8 @@ func _build_hud() -> void:
 	_ignore(spacer)
 	col.add_child(spacer)
 
+	_build_onboarding(col)
+
 	# --- subtitle bubble
 	_subtitle_panel = PanelContainer.new()
 	_subtitle_panel.add_theme_stylebox_override("panel", _style(C_PANEL, 24, C_BORDER, 1))
@@ -394,6 +424,33 @@ func _build_hud() -> void:
 	var send := _btn("Send", func() -> void: _on_send(_input.text), 84, true)
 	send.custom_minimum_size.x = 132
 	row.add_child(send)
+
+
+func _build_onboarding(col: VBoxContainer) -> void:
+	_onboard = PanelContainer.new()
+	_onboard.add_theme_stylebox_override("panel", _style(C_PANEL, 26, C_ACCENT, 2))
+	_onboard.visible = false
+	col.add_child(_onboard)
+	var v := _vb()
+	_onboard.add_child(v)
+	v.add_child(_lbl("Welcome to Myraa", Color.WHITE, 34))
+	v.add_child(_lbl("1.  Add your AI (Base URL, key, model) so she can talk back.", C_TEXT, 26))
+	v.add_child(_lbl("2.  Pick a voice under Quick or Setup > Voice.", C_TEXT, 26))
+	v.add_child(_lbl("3.  Tap her face, shoulder or arm. She reacts to touch.", C_TEXT, 26))
+	var row := _hb()
+	v.add_child(row)
+	row.add_child(_btn("Set up AI", func() -> void: open_settings(0), 76, true))
+	row.add_child(_btn("Later", func() -> void: _onboard.visible = false, 76))
+
+
+func _update_onboarding() -> void:
+	if _onboard != null and api != null and api.is_configured():
+		_onboard.visible = false
+
+
+func show_onboarding() -> void:
+	if _onboard != null:
+		_onboard.visible = true
 
 
 func _apply_safe_area() -> void:
@@ -435,8 +492,27 @@ func _set_status(t: String) -> void:
 
 
 func _on_thinking(t: bool) -> void:
-	if t:
-		_set_status("Thinking...")
+	_thinking = t
+	_refresh_state()
+
+
+func _refresh_state() -> void:
+	if tts == null:
+		return
+	var name_s := str(tts.get_persona().name)
+	var state := _last_emotion.capitalize()
+	var col := Color(0.3, 0.85, 0.5)
+	if _recording:
+		state = "Listening"
+		col = C_ERR
+	elif _thinking:
+		state = "Thinking"
+		col = C_ACCENT
+	elif _speaking:
+		state = "Speaking"
+		col = C_ACCENT
+	_dot.color = col
+	_set_status("%s  -  %s" % [name_s, state])
 
 
 func _on_brain_status(t: String) -> void:
@@ -462,14 +538,14 @@ func _on_busy(text: String) -> void:
 		if _avatar_busy != null:
 			_avatar_busy.text = text
 	else:
-		_set_status("Ready")
+		_refresh_state()
 		if _avatar_busy != null:
 			_avatar_busy.text = ""
 
 
 func _on_emotion(e: String) -> void:
-	var persona := tts.get_persona()
-	_set_status("%s - %s" % [persona.name, e])
+	_last_emotion = e
+	_refresh_state()
 
 
 func _on_reply(text: String, _emotion: String) -> void:
@@ -505,10 +581,13 @@ func _on_mic_pressed() -> void:
 			return
 		_recording = true
 		_mic_btn.text = "Stop"
-		_set_status("Listening... tap Stop when done")
+		_mic_btn.theme_type_variation = "DangerButton"
+		_refresh_state()
 		return
 	_recording = false
 	_mic_btn.text = "Mic"
+	_mic_btn.theme_type_variation = ""
+	_refresh_state()
 	var wav := tts.stop_recording()
 	if not api.whisper_configured():
 		toast("Set the Whisper STT endpoint in Setup > API to use voice input.", 5.0)

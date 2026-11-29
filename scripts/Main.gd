@@ -62,8 +62,7 @@ func _ready() -> void:
 	await get_tree().process_frame
 	await models.equip_best_available()
 	if not api.is_configured():
-		ui.open_settings(0)
-		ui.toast("Welcome! Add your LLM Base URL, API key and model to begin.", 8.0)
+		ui.show_onboarding()
 
 
 func _setup_lights() -> void:
