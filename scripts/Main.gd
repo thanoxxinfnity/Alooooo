@@ -52,6 +52,8 @@ func _ready() -> void:
 	avatar.setup(models, api, tts, camera)
 	brain.setup(api, actions, tts, models)
 	actions.outfit_requested.connect(func(a: String) -> void: models.llm_outfit(a))
+	actions.gesture_requested.connect(func(g: String) -> void: avatar.play_gesture(g))
+	actions.turn_requested.connect(func(d: String) -> void: avatar.turn(d))
 	ui.setup(api, models, tts, brain, avatar, actions)
 
 	models.model_equipped.connect(_on_model_equipped)
@@ -86,6 +88,7 @@ func _setup_lights() -> void:
 
 func _on_model_equipped(info: Dictionary) -> void:
 	avatar.attach_model(info)
+	_maybe_capture_thumb(str(info.id))
 	tts.on_model_changed(str(info.gender))
 	var h: float = float(info.get("height", 1.65))
 	_t_pivot = h * 0.58
@@ -201,3 +204,24 @@ func _notification(what: int) -> void:
 			ui.close_drawers()
 		else:
 			get_tree().quit()
+
+
+## First time a character is shown, save a real thumbnail for the Characters picker.
+func _maybe_capture_thumb(id: String) -> void:
+	if models.current.get("fallback", false):
+		return
+	var slot := models.get_slot(id)
+	if slot.is_empty() or models.has_thumb(slot):
+		return
+	await get_tree().create_timer(1.8).timeout
+	if str(models.current.get("id", "")) != id:
+		return
+	ui.visible = false
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	ui.visible = true
+	var thumb := models.crop_thumb(img, camera)
+	if thumb != null:
+		DirAccess.make_dir_recursive_absolute("user://thumbs")
+		thumb.save_png("user://thumbs/%s.png" % models.thumb_key(slot))
+		models.slots_changed.emit()

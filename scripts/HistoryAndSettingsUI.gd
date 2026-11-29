@@ -100,6 +100,13 @@ var _fd: FileDialog
 var _rig_label: Label
 var _cal_sliders: Array = []
 var _flip_chk: CheckButton
+var _springs_chk: CheckButton
+var _sl_spring: HSlider
+var _sl_yaw: HSlider
+var _char_drawer: PanelContainer
+var _char_list: VBoxContainer
+var _char_filter := "all"
+var _char_name: Label
 var _ragdoll_chk: CheckButton
 
 var _f_msearch: LineEdit
@@ -116,6 +123,7 @@ func _ready() -> void:
 	_build_hud()
 	_build_history_drawer()
 	_build_settings_drawer()
+	_build_characters_drawer()
 	_build_file_dialog()
 
 
@@ -159,6 +167,8 @@ func setup(p_api: APIClient, p_models: ModelManager, p_tts: TTSAndLipSync, p_bra
 	_refresh_history()
 	_refresh_memory()
 	_flip_chk.button_pressed = bool(api.cfg.get("flip_facing", false))
+	_springs_chk.button_pressed = bool(api.cfg.get("springs", true))
+	_sl_spring.value = float(api.cfg.get("spring_strength", 1.0))
 	_ragdoll_chk.button_pressed = bool(api.cfg.get("ragdoll", false))
 	_refresh_state()
 	_update_onboarding()
@@ -371,12 +381,24 @@ func _build_hud() -> void:
 	var qv := _vb()
 	_quick.add_child(qv)
 	qv.add_child(_lbl("Character", C_DIM, 24))
-	var msc := ScrollContainer.new()
-	msc.custom_minimum_size = Vector2(0, 92)
-	msc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	qv.add_child(msc)
-	_model_bar = HBoxContainer.new()
-	msc.add_child(_model_bar)
+	var crow := _hb()
+	qv.add_child(crow)
+	_char_name = _lbl("", C_TEXT, 28)
+	_char_name.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	crow.add_child(_char_name)
+	crow.add_child(_btn("Change", func() -> void: open_characters(), 68, true))
+	_model_bar = HBoxContainer.new()    # kept for compatibility, not shown
+	qv.add_child(_lbl("Body", C_DIM, 24))
+	var gsc := ScrollContainer.new()
+	gsc.custom_minimum_size = Vector2(0, 84)
+	gsc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	qv.add_child(gsc)
+	var grow := HBoxContainer.new()
+	gsc.add_child(grow)
+	for g in ["Wave", "Nod", "Bow", "Cheer", "Dance", "Shrug"]:
+		var gname: String = g
+		grow.add_child(_btn(gname, func() -> void: avatar.play_gesture(gname.to_lower()), 68))
+	grow.add_child(_btn("Turn", func() -> void: avatar.turn("spin"), 68))
 	qv.add_child(_lbl("Voice", C_DIM, 24))
 	var vsc := ScrollContainer.new()
 	vsc.custom_minimum_size = Vector2(0, 92)
@@ -604,31 +626,11 @@ func _on_mic_pressed() -> void:
 # ============================================================== switchers ====
 
 func _refresh_slots() -> void:
-	if models == null or _model_bar == null:
+	if models == null:
 		return
-	_clear_children(_model_bar)
-	var cur_id := str(models.current.get("id", ""))
-	for s in models.get_slots():
-		if not s.available:
-			continue
-		var b := Button.new()
-		b.text = str(s.label).capitalize()
-		b.custom_minimum_size = Vector2(0, 80)
-		b.toggle_mode = true
-		b.button_group = _model_group
-		b.button_pressed = (s.id == cur_id)
-		var sid: String = s.id
-		var avail: bool = s.available
-		b.pressed.connect(func() -> void:
-			if avail:
-				models.equip(sid)
-			else:
-				toast("Put %s.glb in Download and use Setup > Avatar." % sid, 4.0)
-				_refresh_slots.call_deferred()
-				open_settings(2))
-		_model_bar.add_child(b)
-	var imp := _btn("+ Import", func() -> void: open_settings(2), 80)
-	_model_bar.add_child(imp)
+	if _char_name != null:
+		_char_name.text = str(models.current.get("label", "-")).capitalize()
+	_refresh_chars()
 	_rebuild_slot_list()
 
 
@@ -708,7 +710,7 @@ func _make_drawer(title: String, on_close: Callable) -> Array:
 
 
 func _show_drawer(d: Control) -> void:
-	for other in [_hist_drawer, _set_drawer]:
+	for other in [_hist_drawer, _set_drawer, _char_drawer]:
 		if other != d:
 			other.visible = false
 	d.visible = true
@@ -722,11 +724,12 @@ func close_drawers() -> void:
 		_save_api_fields()
 		_hist_drawer.visible = false
 		_set_drawer.visible = false
+		_char_drawer.visible = false
 		_input.release_focus()
 
 
 func _recording_or_drawer_open() -> bool:
-	return _hist_drawer.visible or _set_drawer.visible
+	return _hist_drawer.visible or _set_drawer.visible or _char_drawer.visible
 
 
 func any_drawer_open() -> bool:
@@ -745,6 +748,90 @@ func open_settings(tab: int = 0) -> void:
 	if tab == 2:
 		_rebuild_slot_list()
 	_show_drawer(_set_drawer)
+
+
+# ===================================================== characters picker ====
+
+func _build_characters_drawer() -> void:
+	var made := _make_drawer("Characters", func() -> void: _char_drawer.visible = false)
+	_char_drawer = made[0]
+	var v: VBoxContainer = made[1]
+	var chips := _hb()
+	v.add_child(chips)
+	var grp := ButtonGroup.new()
+	for f in [["all", "All"], ["female", "Female"], ["male", "Male"]]:
+		var fid: String = f[0]
+		var b := Button.new()
+		b.text = f[1]
+		b.toggle_mode = true
+		b.button_group = grp
+		b.button_pressed = fid == "all"
+		b.custom_minimum_size = Vector2(0, 68)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.pressed.connect(func() -> void:
+			_char_filter = fid
+			_refresh_chars())
+		chips.add_child(b)
+	var sc := ScrollContainer.new()
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.add_child(sc)
+	_char_list = _vb()
+	sc.add_child(_char_list)
+	v.add_child(_btn("Import a model (.glb / .vrm)", func() -> void:
+		_char_drawer.visible = false
+		open_settings(2), 76))
+
+
+func open_characters() -> void:
+	_refresh_chars()
+	_show_drawer(_char_drawer)
+
+
+func _refresh_chars() -> void:
+	if _char_list == null or models == null:
+		return
+	_clear_children(_char_list)
+	var cur := str(models.current.get("id", ""))
+	var shown := 0
+	for slot in models.get_slots():
+		if not slot.available:
+			continue
+		if _char_filter != "all" and str(slot.gender) != _char_filter:
+			continue
+		shown += 1
+		_char_list.add_child(_make_char_card(slot, str(slot.id) == cur))
+	if shown == 0:
+		_char_list.add_child(_lbl("No characters here yet. Use Import to add a .glb or .vrm.", C_DIM))
+
+
+func _make_char_card(slot: Dictionary, selected: bool) -> Control:
+	var pc := PanelContainer.new()
+	pc.add_theme_stylebox_override("panel", _style(Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.14) if selected else C_CARD, 22, C_ACCENT if selected else C_BORDER, 2 if selected else 1))
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 16)
+	pc.add_child(hb)
+	var tr := TextureRect.new()
+	tr.custom_minimum_size = Vector2(150, 150)
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	var tex: Texture2D = models.thumb_for(slot)
+	if tex != null:
+		tr.texture = tex
+	hb.add_child(tr)
+	var vb := _vb()
+	vb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	hb.add_child(vb)
+	vb.add_child(_lbl(str(slot.label).capitalize(), Color.WHITE, 32))
+	vb.add_child(_lbl("%s  -  %s" % [str(slot.gender).capitalize(), "Selected" if selected else "Tap to use"], C_DIM, 24))
+	var sid: String = slot.id
+	var b := _btn("Selected" if selected else "Use", func() -> void:
+		if not selected:
+			models.equip(sid)
+			_char_drawer.visible = false, 68, not selected)
+	b.disabled = selected
+	vb.add_child(b)
+	return pc
 
 
 # ======================================================= history / memory ====
@@ -936,9 +1023,8 @@ func _build_settings_drawer() -> void:
 	v.add_child(_set_tabs)
 	_build_api_tab(_tab_page(_set_tabs, "API"))
 	_build_voice_tab(_tab_page(_set_tabs, "Voice"))
-	_build_avatar_tab(_tab_page(_set_tabs, "Avatar"))
+	_build_avatar_tab(_tab_page(_set_tabs, "Character"))
 	_build_outfit_tab(_tab_page(_set_tabs, "Outfit"))
-	_build_male_tab(_tab_page(_set_tabs, "Male 3D"))
 
 
 # ---- API tab -------------------------------------------------------------
@@ -969,9 +1055,7 @@ func _build_api_tab(v: VBoxContainer) -> void:
 	_hdr_box = _vb()
 	v.add_child(_hdr_box)
 	v.add_child(_btn("+ Add header", func() -> void: _add_header_row("", ""), 76))
-	v = _section(page, "Sketchfab")
-	_f_sketch = _edit("Sketchfab API token", "", true)
-	v.add_child(_f_sketch)
+	_f_sketch = LineEdit.new()   # kept only so an old saved token is not lost
 	v = _section(page, "Voice input (Whisper)")
 	_f_wurl = _edit("Endpoint, e.g. https://api.groq.com/openai/v1/audio/transcriptions")
 	v.add_child(_f_wurl)
@@ -1158,9 +1242,8 @@ func _build_avatar_tab(v: VBoxContainer) -> void:
 	var page := v
 	_avatar_busy = _lbl("", C_ACCENT, 28)
 	v.add_child(_avatar_busy)
-	v = _section(page, "Characters")
-	_slot_box = _vb()
-	v.add_child(_slot_box)
+	v = _section(page, "Character")
+	v.add_child(_btn("Choose character", func() -> void: open_characters(), 80, true))
 	v = _section(page, "Import a model (.glb / .vrm)")
 	_import_target = OptionButton.new()
 	_import_target.custom_minimum_size.y = 84
@@ -1180,6 +1263,32 @@ func _build_avatar_tab(v: VBoxContainer) -> void:
 		api.set_value("flip_facing", on)
 		models.apply_facing())
 	v.add_child(_flip_chk)
+	_springs_chk = CheckButton.new()
+	_springs_chk.text = "Hair & cloth physics"
+	_springs_chk.toggled.connect(func(on: bool) -> void:
+		if not _syncing:
+			api.set_value("springs", on))
+	v.add_child(_springs_chk)
+	v.add_child(_lbl("Physics strength (lower = stiffer)", C_DIM, 24))
+	_sl_spring = HSlider.new()
+	_sl_spring.min_value = 0.3
+	_sl_spring.max_value = 2.0
+	_sl_spring.step = 0.05
+	_sl_spring.custom_minimum_size.y = 56
+	_sl_spring.value_changed.connect(func(x: float) -> void:
+		if not _syncing:
+			api.set_value("spring_strength", x))
+	v.add_child(_sl_spring)
+	v.add_child(_lbl("Direction (rotate if she faces sideways)", C_DIM, 24))
+	_sl_yaw = HSlider.new()
+	_sl_yaw.min_value = -180.0
+	_sl_yaw.max_value = 180.0
+	_sl_yaw.step = 5.0
+	_sl_yaw.custom_minimum_size.y = 56
+	_sl_yaw.value_changed.connect(func(x: float) -> void:
+		if not _syncing:
+			models.set_yaw_fix(x))
+	v.add_child(_sl_yaw)
 	_ragdoll_chk = CheckButton.new()
 	_ragdoll_chk.text = "Active ragdoll physics (experimental)"
 	_ragdoll_chk.toggled.connect(func(on: bool) -> void:
@@ -1215,6 +1324,9 @@ func _refresh_rig() -> void:
 	if _rig_label == null:
 		return
 	_rig_label.text = models.rig_report()
+	_syncing = true
+	_sl_yaw.value = models.yaw_fix_for(str(models.current.get("id", "")))
+	_syncing = false
 	var c := models.get_mouth_cal()
 	_syncing = true
 	for i in 4:

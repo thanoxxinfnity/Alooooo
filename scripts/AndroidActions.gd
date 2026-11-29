@@ -4,6 +4,8 @@ extends Node
 
 signal action_executed(kind: String, arg: String, ok: bool)
 signal outfit_requested(arg: String)
+signal gesture_requested(name: String)
+signal turn_requested(direction: String)
 
 const NOTES_PATH := "user://myra_notes.txt"
 
@@ -39,6 +41,12 @@ func execute(kind: String, arg: String) -> bool:
 			ok = open_youtube(arg)
 		"SAVE_NOTE":
 			ok = save_note(arg)
+		"GESTURE":
+			gesture_requested.emit(arg)
+			ok = true
+		"TURN":
+			turn_requested.emit(arg)
+			ok = true
 		"OUTFIT":
 			outfit_requested.emit(arg)
 			ok = true

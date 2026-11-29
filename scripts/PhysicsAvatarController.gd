@@ -87,6 +87,54 @@ const ANIMS := {
 		"pose_forearm_r": [[0.0, 0.8], [0.8, 0.5], [1.6, 0.8]],
 		"pose_chest_pitch": [[0.0, 0.0], [0.4, -0.02], [0.8, 0.0], [1.2, -0.02], [1.6, 0.0]],
 	}},
+	"Wave": {"len": 1.2, "tracks": {
+		"pose_arm_swing_r": [[0.0, 2.2], [1.2, 2.2]],
+		"pose_forearm_r": [[0.0, 0.5], [0.3, 1.1], [0.6, 0.5], [0.9, 1.1], [1.2, 0.5]],
+		"pose_shoulder_r": [[0.0, 0.12], [1.2, 0.12]],
+		"pose_head_roll": [[0.0, 0.06], [1.2, 0.06]],
+		"pose_head_pitch": [[0.0, -0.04], [1.2, -0.04]],
+	}},
+	"Nod": {"len": 1.2, "tracks": {
+		"pose_head_pitch": [[0.0, 0.0], [0.3, 0.3], [0.6, 0.0], [0.9, 0.3], [1.2, 0.0]],
+		"pose_chest_pitch": [[0.0, 0.0], [0.3, 0.04], [0.6, 0.0], [0.9, 0.04], [1.2, 0.0]],
+	}},
+	"ShakeHead": {"len": 1.2, "tracks": {
+		"pose_head_yaw": [[0.0, 0.0], [0.15, 0.4], [0.45, -0.4], [0.75, 0.4], [1.05, -0.4], [1.2, 0.0]],
+	}},
+	"Bow": {"len": 2.0, "tracks": {
+		"pose_chest_pitch": [[0.0, 0.0], [0.6, 0.7], [1.4, 0.7], [2.0, 0.0]],
+		"pose_head_pitch": [[0.0, 0.0], [0.6, 0.25], [1.4, 0.25], [2.0, 0.0]],
+		"pose_arm_swing_l": [[0.0, 0.0], [0.6, 0.12], [1.4, 0.12], [2.0, 0.0]],
+		"pose_arm_swing_r": [[0.0, 0.0], [0.6, 0.12], [1.4, 0.12], [2.0, 0.0]],
+	}},
+	"Cheer": {"len": 1.0, "tracks": {
+		"pose_arm_swing_l": [[0.0, 2.4], [0.5, 2.0], [1.0, 2.4]],
+		"pose_arm_swing_r": [[0.0, 2.0], [0.5, 2.4], [1.0, 2.0]],
+		"pose_forearm_l": [[0.0, 0.3], [1.0, 0.3]],
+		"pose_forearm_r": [[0.0, 0.3], [1.0, 0.3]],
+		"pose_hip_roll": [[0.0, 0.05], [0.5, -0.05], [1.0, 0.05]],
+		"pose_head_pitch": [[0.0, -0.1], [1.0, -0.1]],
+		"pose_chest_pitch": [[0.0, -0.05], [1.0, -0.05]],
+	}},
+	"Dance": {"len": 2.4, "tracks": {
+		"pose_hip_roll": [[0.0, 0.0], [0.6, 0.12], [1.2, 0.0], [1.8, -0.12], [2.4, 0.0]],
+		"pose_hip_yaw": [[0.0, 0.0], [0.6, 0.1], [1.2, 0.0], [1.8, -0.1], [2.4, 0.0]],
+		"pose_head_roll": [[0.0, 0.0], [0.6, 0.1], [1.2, 0.0], [1.8, -0.1], [2.4, 0.0]],
+		"pose_arm_swing_l": [[0.0, 0.8], [0.6, 1.6], [1.2, 0.8], [1.8, 0.2], [2.4, 0.8]],
+		"pose_arm_swing_r": [[0.0, 0.8], [0.6, 0.2], [1.2, 0.8], [1.8, 1.6], [2.4, 0.8]],
+		"pose_forearm_l": [[0.0, 0.6], [1.2, 1.0], [2.4, 0.6]],
+		"pose_forearm_r": [[0.0, 1.0], [1.2, 0.6], [2.4, 1.0]],
+		"pose_chest_pitch": [[0.0, 0.0], [0.6, -0.04], [1.2, 0.0], [1.8, -0.04], [2.4, 0.0]],
+	}},
+	"Shrug": {"len": 1.6, "tracks": {
+		"pose_shoulder_l": [[0.0, 0.3], [1.6, 0.3]],
+		"pose_shoulder_r": [[0.0, 0.3], [1.6, 0.3]],
+		"pose_forearm_l": [[0.0, 0.9], [1.6, 0.9]],
+		"pose_forearm_r": [[0.0, 0.9], [1.6, 0.9]],
+		"pose_arm_swing_l": [[0.0, 0.2], [1.6, 0.2]],
+		"pose_arm_swing_r": [[0.0, 0.2], [1.6, 0.2]],
+		"pose_head_roll": [[0.0, 0.1], [1.6, 0.1]],
+	}},
 	"Shy": {"len": 5.0, "tracks": {
 		"pose_head_pitch": [[0.0, 0.25], [2.5, 0.3], [5.0, 0.25]],
 		"pose_head_roll": [[0.0, 0.12], [2.5, 0.07], [5.0, 0.12]],
@@ -131,6 +179,12 @@ var api: APIClient
 var tts: TTSAndLipSync
 var camera: Camera3D
 
+const GESTURES := {"wave": "Wave", "nod": "Nod", "shake": "ShakeHead", "shake_head": "ShakeHead", "no": "ShakeHead",
+	"bow": "Bow", "cheer": "Cheer", "dance": "Dance", "shrug": "Shrug"}
+
+var _gesture := ""
+var _gesture_t := 0.0
+var _turn_tween: Tween
 var emotion := "neutral"
 var speaking := false
 var ragdoll_running := false
@@ -160,6 +214,7 @@ var _idle_swap := 8.0
 var _sim: PhysicalBoneSimulator3D
 var _pbs: Array = []
 var _proxy: StaticBody3D
+var springs := SpringBones.new()
 var _ragdoll_cooldown := 0.0
 
 var _sec: Dictionary = {}             # canonical -> {"p": Vector3, "v": Vector3}
@@ -258,7 +313,50 @@ func _travel(state: String) -> void:
 	_state = state
 
 
+func gesture_names() -> Array:
+	return ["wave", "nod", "shake", "bow", "cheer", "dance", "shrug"]
+
+
+## Body control: play a named gesture (loops for ~2 cycles unless seconds is given).
+func play_gesture(gname: String, seconds: float = -1.0) -> bool:
+	var key: String = GESTURES.get(gname.strip_edges().to_lower().replace(" ", "_"), "")
+	if key == "" or not ANIMS.has(key):
+		return false
+	_gesture = key
+	_gesture_t = seconds if seconds > 0.0 else float(ANIMS[key].len) * (1.0 if key == "Bow" else 2.0)
+	return true
+
+
+## Turn the whole body: left / right / front / back / spin.
+func turn(direction: String) -> bool:
+	if _holder == null or _holder.get_parent() == null:
+		return false
+	var root_node: Node3D = _holder.get_parent()
+	var base := PI if bool(api.cfg.get("flip_facing", false)) else 0.0
+	var target := base
+	match direction.strip_edges().to_lower():
+		"left":
+			target = base + 1.0
+		"right":
+			target = base - 1.0
+		"back":
+			target = base + PI
+		"spin":
+			target = root_node.rotation.y + TAU
+		"front":
+			target = base
+		_:
+			return false
+	if _turn_tween != null and _turn_tween.is_valid():
+		_turn_tween.kill()
+	_turn_tween = create_tween()
+	_turn_tween.tween_property(root_node, "rotation:y", target, 1.1 if direction.to_lower() == "spin" else 0.6).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	return true
+
+
 func _desired_state() -> String:
+	if _gesture != "":
+		return _gesture
 	var e := _temp_emotion if _temp_emotion != "" else emotion
 	match e:
 		"thinking":
@@ -324,9 +422,11 @@ func attach_model(info: Dictionary) -> void:
 	_compute_arm_bases()
 	_find_eye_bones()
 	_build_ragdoll()
+	springs.setup(_skel)
 
 
 func _teardown() -> void:
+	springs.clear()
 	ragdoll_running = false
 	_pbs.clear()
 	_sim = null
@@ -381,7 +481,8 @@ func _compute_arm_bases() -> void:
 		var sgn := 1.0 if pu.x >= hips_x else -1.0
 		_side[side_name] = sgn
 		var dir_u := (pf - pu).normalized()
-		var target_u := Vector3(sgn * sin(0.2), -cos(0.2), 0.0)
+		var down_ang := 0.62 if bool(_info.get("auto_rigged", false)) else 0.2   # rig-less models: milder (less skin stretching)
+		var target_u := Vector3(sgn * sin(down_ang), -cos(down_ang), 0.0)
 		var q_u := Quaternion(dir_u, target_u)
 		var ang_u := q_u.get_angle()
 		var axis_u_av := q_u.get_axis()
@@ -705,6 +806,10 @@ func _process(delta: float) -> void:
 		_temp_timer -= delta
 		if _temp_timer <= 0.0:
 			_temp_emotion = ""
+	if _gesture_t > 0.0:
+		_gesture_t -= delta
+		if _gesture_t <= 0.0:
+			_gesture = ""
 	_travel(_desired_state())
 	_update_face(delta)
 	if _holder == null:
@@ -722,6 +827,9 @@ func _process(delta: float) -> void:
 	else:
 		_apply_pose_nonphysical()
 	_apply_eye_blink()
+	springs.enabled = bool(api.cfg.get("springs", true))
+	springs.strength = float(api.cfg.get("spring_strength", 1.0))
+	springs.step(delta)
 
 
 func _update_proxy(delta: float) -> void:

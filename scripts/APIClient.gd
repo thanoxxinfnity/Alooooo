@@ -32,6 +32,9 @@ const DEFAULTS := {
 	"active_model": "",
 	"flip_facing": false,
 	"ragdoll": false,
+	"springs": true,
+	"spring_strength": 1.0,
+	"cfg_version": 3,
 }
 
 var cfg: Dictionary = DEFAULTS.duplicate(true)
@@ -55,6 +58,9 @@ func load_config() -> void:
 	if typeof(parsed) == TYPE_DICTIONARY:
 		for k in parsed.keys():
 			cfg[k] = parsed[k]
+		if int(parsed.get("cfg_version", 0)) < 3:
+			cfg["ragdoll"] = false          # older builds saved ragdoll=true, which distorted models
+			cfg["cfg_version"] = 3
 	config_changed.emit()
 
 

@@ -251,6 +251,7 @@ func build_system_prompt() -> String:
 	lines.append("OUTPUT FORMAT (strict):")
 	lines.append("1. Begin EVERY reply with exactly one emotion tag: [neutral] [happy] [thinking] [angry] [shy] [surprised].")
 	lines.append("2. When the user clearly wants an action, append action tags after your sentence: [ACTION:OPEN_CHROME|search text or website] opens Google Chrome; [ACTION:OPEN_YOUTUBE|search text] opens YouTube search; [ACTION:SAVE_NOTE|note text] saves a note. Say briefly what you are doing.")
+	lines.append("   Body control: [ACTION:GESTURE|wave|nod|shake|bow|cheer|dance|shrug] performs that gesture with your body (use one when it fits: greet with wave, agree with nod, say no with shake, thank with bow, celebrate with cheer or dance). [ACTION:TURN|left|right|back|front|spin] turns your body.")
 	if models != null and not models.llm_outfit_names().is_empty():
 		lines.append("   Outfit control: [ACTION:OUTFIT|part|on] or [ACTION:OUTFIT|part|off] puts on / takes off one of your own items: %s. Use it when the user asks or when it fits the moment; never remove anything else." % ", ".join(models.llm_outfit_names()))
 	lines.append("3. When the user tells you a lasting personal fact (name, likes, plans, people, routines), append [MEMORY:short fact in third person].")

@@ -219,6 +219,7 @@ func equip(id: String) -> void:
 	await _equip_slot(s)
 
 
+const YAW_FIX_DEFAULT := {"rose": -30.0}
 const PREFERRED := ["gura", "mika", "wiz", "murasaki", "rose"]
 
 
@@ -287,6 +288,17 @@ func _load_scene(path: String) -> Node3D:
 		push_warning("GLTF load failed (%s): %s" % [path, error_string(result.err)])
 		return null
 	return doc.generate_scene(state) as Node3D
+
+
+## Imported files can carry their own cameras / lights (they brighten the whole scene).
+func _strip_foreign_nodes(root: Node) -> void:
+	var junk: Array = []
+	for cls in ["Camera3D", "Light3D", "WorldEnvironment", "AudioStreamPlayer3D"]:
+		_find_nodes(root, cls, junk)
+	for n in junk:
+		if is_instance_valid(n) and n != root:
+			n.get_parent().remove_child(n)
+			n.queue_free()
 
 
 ## FBX importers often leave a white emission on every material -> everything glows white.
@@ -433,8 +445,10 @@ func _install(root: Node3D, slot: Dictionary) -> void:
 	holder.add_child(root)
 	if str(slot.path).to_lower().ends_with(".fbx"):
 		_rescue_textures(root, str(slot.path))
+	_strip_foreign_nodes(root)
 	_sanitize_materials(root)
 	_auto_orient(holder)
+	holder.rotation.y += deg_to_rad(yaw_fix_for(str(slot.id)))
 	var height := _normalize(holder)
 	var info := _analyze(holder, root)
 	info["id"] = slot.id
@@ -521,6 +535,7 @@ func _normalize(holder: Node3D) -> float:
 		sc = 1.0
 	holder.scale = Vector3.ONE * sc
 	var c := box.position + box.size * 0.5
+	holder.set_meta("center", Vector3(c.x, box.position.y, c.z))
 	holder.position = -(holder.basis * Vector3(c.x, box.position.y, c.z))
 	return box.size.y * sc
 
@@ -675,8 +690,8 @@ func _auto_rig(holder: Node3D, meshes: Array) -> Dictionary:
 			elif p3.y >= spine_y - H * 0.04:
 				torso = "Spine"
 			var arm_w := 0.0
-			if absf(p3.y - arm_y) < H * 0.14 and ax > sx * 0.55:
-				arm_w = smoothstep(sx * 0.55, sx * 1.15, ax)
+			if absf(p3.y - arm_y) < H * 0.16 and ax > sx * 0.35:
+				arm_w = smoothstep(sx * 0.35, sx * 1.5, ax)
 			var ids := [bone_idx[torso], 0, 0, 0]
 			var ws := [1.0, 0.0, 0.0, 0.0]
 			if arm_w > 0.0:
@@ -882,6 +897,86 @@ func has_morph(canon: String) -> bool:
 
 func mouth_open() -> float:
 	return maxf(get_morph("jawOpen"), maxf(get_morph("aa") * 0.9, maxf(get_morph("oh") * 0.8, get_morph("ee") * 0.45)))
+
+
+# ============================================================= thumbnails ====
+
+func yaw_fix_for(id: String) -> float:
+	var all: Dictionary = api.cfg.get("yaw_fix", {})
+	if all.has(id):
+		return float(all[id])
+	for k in YAW_FIX_DEFAULT.keys():
+		if id.contains(k):
+			return float(YAW_FIX_DEFAULT[k])
+	return 0.0
+
+
+func set_yaw_fix(deg: float) -> void:
+	if current.is_empty():
+		return
+	var id := str(current.id)
+	var all: Dictionary = api.cfg.get("yaw_fix", {})
+	var before := yaw_fix_for(id)
+	all[id] = deg
+	api.set_value("yaw_fix", all)
+	var h: Node3D = current.root
+	h.rotation.y += deg_to_rad(deg - before)
+	# keep the character centred after rotating
+	var c: Vector3 = h.get_meta("center", Vector3.ZERO)
+	if c != Vector3.ZERO:
+		h.position = -(h.basis * c)
+
+
+func thumb_key(slot: Dictionary) -> String:
+	return str(slot.get("path", slot.get("id", ""))).get_file().get_basename()
+
+
+func thumb_for(slot: Dictionary) -> Texture2D:
+	var key := thumb_key(slot)
+	if key == "":
+		return null
+	for path in ["user://thumbs/%s.png" % key, "res://models/thumbs/%s.png" % key]:
+		if FileAccess.file_exists(path) or ResourceLoader.exists(path):
+			if path.begins_with("user://"):
+				var img := Image.load_from_file(path)
+				if img != null and not img.is_empty():
+					return ImageTexture.create_from_image(img)
+			else:
+				var tex: Texture2D = load(path)
+				if tex != null:
+					return tex
+	return null
+
+
+func has_thumb(slot: Dictionary) -> bool:
+	return thumb_for(slot) != null
+
+
+## Crops a square around head + torso from the rendered 3D view.
+func crop_thumb(img: Image, cam: Camera3D) -> Image:
+	var skel: Skeleton3D = current.get("skeleton")
+	var bm: Dictionary = current.get("bone_map", {})
+	if skel == null or not bm.has("Head"):
+		return null
+	var head_w: Vector3 = skel.global_transform * skel.get_bone_global_pose(bm["Head"]).origin
+	var hips_w: Vector3 = head_w - Vector3(0, float(current.get("height", 1.65)) * 0.35, 0)
+	var hp := cam.unproject_position(head_w)
+	var bp := cam.unproject_position(hips_w)
+	var span := absf(bp.y - hp.y)
+	var side := span * 1.15
+	var rect := Rect2(hp.x - side * 0.5, hp.y - side * 0.42, side, side)
+	var iw := float(img.get_width())
+	var ih := float(img.get_height())
+	var vp := cam.get_viewport().get_visible_rect().size
+	var sx := iw / vp.x
+	var sy := ih / vp.y
+	var r := Rect2i(int(rect.position.x * sx), int(rect.position.y * sy), int(rect.size.x * sx), int(rect.size.y * sy))
+	r = r.intersection(Rect2i(0, 0, int(iw), int(ih)))
+	if r.size.x < 16 or r.size.y < 16:
+		return null
+	var out := img.get_region(r)
+	out.resize(256, 256, Image.INTERPOLATE_LANCZOS)
+	return out
 
 
 # ============================================================== outfit ====
