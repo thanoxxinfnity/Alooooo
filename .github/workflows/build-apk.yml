@@ -38,6 +38,11 @@ jobs:
       - name: Show script errors
         run: |
           grep -E "SCRIPT ERROR|Parse Error|Compile Error|GDScript::reload" -A1 import.log | head -80 || true
+      - name: Runtime test (headless)
+        run: |
+          timeout 240 godot --headless --path . -s res://tests/run_test.gd 2>&1 | tee test.log || true
+          echo "----- TEST SUMMARY -----"
+          grep -E "TEST|===|Bones:|Blendshapes|Lip-sync|SCRIPT ERROR|ERROR|Parse Error|Invalid|Cannot|Nonexistent|null instance" test.log | head -150 || true
       - name: Export APK
         run: |
           mkdir -p build
