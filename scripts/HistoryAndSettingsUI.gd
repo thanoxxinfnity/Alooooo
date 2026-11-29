@@ -5,6 +5,7 @@ extends CanvasLayer
 ## (API, Voice, Avatar, Male Models via Sketchfab).
 
 signal open_requested(what: String)
+signal pose_mode_changed(on: bool)
 
 const C_PANEL := Color(0.075, 0.09, 0.115, 0.985)     # slate, opaque
 const C_BAR := Color(0.075, 0.09, 0.115, 0.82)
@@ -107,6 +108,19 @@ var _char_drawer: PanelContainer
 var _char_list: VBoxContainer
 var _char_filter := "all"
 var _char_name: Label
+var pose_mode := false
+var _pose_sheet: PanelContainer
+var _pose_parts_box: HBoxContainer
+var _pose_sel := -1
+var _pose_sel_lbl: Label
+var _pose_sl: Array = []
+var _pose_lbl: Array = []
+var _pose_other: OptionButton
+var _pose_other_idx: Array = []
+var _pose_freeze: CheckButton
+var _pose_name: LineEdit
+var _pose_saved_box: VBoxContainer
+var _pose_syncing := false
 var _ragdoll_chk: CheckButton
 
 var _f_msearch: LineEdit
@@ -124,6 +138,7 @@ func _ready() -> void:
 	_build_history_drawer()
 	_build_settings_drawer()
 	_build_characters_drawer()
+	_build_pose_sheet()
 	_build_file_dialog()
 
 
@@ -139,7 +154,8 @@ func setup(p_api: APIClient, p_models: ModelManager, p_tts: TTSAndLipSync, p_bra
 	models.model_equipped.connect(func(_i: Dictionary) -> void:
 		_refresh_slots()
 		_refresh_rig()
-		_refresh_outfit())
+		_refresh_outfit()
+		_refresh_pose_parts())
 	models.model_failed.connect(func(_id: String, why: String) -> void: toast(why, 5.0))
 	models.busy_changed.connect(_on_busy)
 	tts.preset_changed.connect(func(_p: Dictionary) -> void: _sync_voice_ui())
@@ -312,6 +328,14 @@ func _ignore(c: Control) -> Control:
 	return c
 
 
+## Solid dark style for buttons that float over the 3D character (readable on any background).
+func _bar(b: Button) -> Button:
+	b.add_theme_stylebox_override("normal", _style(Color(0.075, 0.09, 0.115, 0.94), 16, C_BORDER, 1))
+	b.add_theme_stylebox_override("hover", _style(Color(0.12, 0.14, 0.18, 0.96), 16, C_BORDER, 1))
+	b.add_theme_stylebox_override("pressed", _style(Color(0.18, 0.3, 0.55, 0.96), 16, C_ACCENT, 1))
+	return b
+
+
 func _clear_children(c: Node) -> void:
 	for ch in c.get_children():
 		c.remove_child(ch)
@@ -346,7 +370,7 @@ func _build_hud() -> void:
 	_ignore(top)
 	col.add_child(top)
 	var pill := PanelContainer.new()
-	pill.add_theme_stylebox_override("panel", _style(C_BAR, 22, C_BORDER, 1))
+	pill.add_theme_stylebox_override("panel", _style(Color(0.075, 0.09, 0.115, 0.94), 22, C_BORDER, 1))
 	pill.custom_minimum_size = Vector2(0, 68)
 	pill.clip_contents = true
 	pill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -369,9 +393,10 @@ func _build_hud() -> void:
 	_status.custom_minimum_size = Vector2(10, 0)
 	_status.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	pill_row.add_child(_status)
-	top.add_child(_btn("Quick", func() -> void: _quick.visible = not _quick.visible, 68))
-	top.add_child(_btn("Chat", func() -> void: open_history(0), 68))
-	top.add_child(_btn("Setup", func() -> void: open_settings(0), 68))
+	top.add_child(_bar(_btn("Quick", func() -> void: _quick.visible = not _quick.visible, 68)))
+	top.add_child(_bar(_btn("Pose", func() -> void: open_pose(), 68)))
+	top.add_child(_bar(_btn("Chat", func() -> void: open_history(0), 68)))
+	top.add_child(_bar(_btn("Setup", func() -> void: open_settings(0), 68)))
 
 	# --- quick panel (collapsed by default): model + voice switch + auto-think
 	_quick = PanelContainer.new()
@@ -433,7 +458,7 @@ func _build_hud() -> void:
 	var row := _hb()
 	_ignore(row)
 	col.add_child(row)
-	_mic_btn = _btn("Mic", _on_mic_pressed, 84)
+	_mic_btn = _bar(_btn("Mic", _on_mic_pressed, 84))
 	_mic_btn.custom_minimum_size.x = 112
 	row.add_child(_mic_btn)
 	_input = _edit("Message...")
@@ -725,11 +750,13 @@ func close_drawers() -> void:
 		_hist_drawer.visible = false
 		_set_drawer.visible = false
 		_char_drawer.visible = false
+		if pose_mode:
+			close_pose()
 		_input.release_focus()
 
 
 func _recording_or_drawer_open() -> bool:
-	return _hist_drawer.visible or _set_drawer.visible or _char_drawer.visible
+	return _hist_drawer.visible or _set_drawer.visible or _char_drawer.visible or pose_mode
 
 
 func any_drawer_open() -> bool:
@@ -748,6 +775,198 @@ func open_settings(tab: int = 0) -> void:
 	if tab == 2:
 		_rebuild_slot_list()
 	_show_drawer(_set_drawer)
+
+
+# ============================================================ pose editor ====
+
+func _build_pose_sheet() -> void:
+	_pose_sheet = PanelContainer.new()
+	_pose_sheet.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_pose_sheet.anchor_top = 0.47
+	_pose_sheet.offset_left = 10
+	_pose_sheet.offset_right = -10
+	_pose_sheet.offset_top = 0
+	_pose_sheet.offset_bottom = -10
+	_pose_sheet.visible = false
+	_pose_sheet.clip_contents = true
+	_root.add_child(_pose_sheet)
+	var outer := _vb()
+	_pose_sheet.add_child(outer)
+	var head := _hb()
+	outer.add_child(head)
+	var t := _lbl("Pose editor", Color.WHITE, 32)
+	t.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	head.add_child(t)
+	head.add_child(_btn("Done", close_pose, 64, true))
+	var sc := ScrollContainer.new()
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	outer.add_child(sc)
+	var v := _vb()
+	sc.add_child(v)
+	_pose_freeze = CheckButton.new()
+	_pose_freeze.text = "Freeze animation while editing"
+	_pose_freeze.button_pressed = true
+	_pose_freeze.add_theme_font_size_override("font_size", 24)
+	_pose_freeze.toggled.connect(func(on: bool) -> void:
+		if avatar != null:
+			avatar.set_edit_mode(on))
+	v.add_child(_pose_freeze)
+	v.add_child(_lbl("Tap a body part on the character, or pick it here. Drag on the body to bend / turn it.", C_DIM, 22))
+	var psc := ScrollContainer.new()
+	psc.custom_minimum_size = Vector2(0, 76)
+	psc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.add_child(psc)
+	_pose_parts_box = HBoxContainer.new()
+	psc.add_child(_pose_parts_box)
+	var orow := _hb()
+	v.add_child(orow)
+	orow.add_child(_lbl("Other:", C_DIM, 24))
+	_pose_other = OptionButton.new()
+	_pose_other.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_pose_other.custom_minimum_size.y = 64
+	_pose_other.item_selected.connect(func(i: int) -> void:
+		if i >= 0 and i < _pose_other_idx.size():
+			select_part(int(_pose_other_idx[i])))
+	orow.add_child(_pose_other)
+	_pose_sel_lbl = _lbl("Selected: -", C_ACCENT.lightened(0.3), 28)
+	v.add_child(_pose_sel_lbl)
+	var axes := ["Bend  (forward / back)", "Turn  (left / right)", "Tilt  (sideways)"]
+	for i in 3:
+		var l := _lbl(axes[i], C_TEXT, 24)
+		v.add_child(l)
+		_pose_lbl.append(l)
+		var sl := HSlider.new()
+		sl.min_value = -110.0
+		sl.max_value = 110.0
+		sl.step = 1.0
+		sl.custom_minimum_size.y = 56
+		sl.value_changed.connect(func(_x: float) -> void: _on_pose_slider())
+		v.add_child(sl)
+		_pose_sl.append(sl)
+	var rr := _hb()
+	v.add_child(rr)
+	rr.add_child(_btn("Reset part", func() -> void:
+		if _pose_sel >= 0:
+			avatar.set_manual(_pose_sel, Vector3.ZERO)
+			refresh_pose_sliders(), 64))
+	rr.add_child(_btn("Reset all", func() -> void:
+		avatar.clear_manual()
+		refresh_pose_sliders(), 64))
+	v.add_child(_lbl("Save this pose", C_ACCENT.lightened(0.3), 26))
+	var sr := _hb()
+	v.add_child(sr)
+	_pose_name = _edit("Pose name")
+	_pose_name.custom_minimum_size.y = 64
+	sr.add_child(_pose_name)
+	sr.add_child(_btn("Save", _save_pose, 64, true))
+	_pose_saved_box = _vb()
+	v.add_child(_pose_saved_box)
+
+
+func open_pose() -> void:
+	if avatar == null:
+		return
+	for d in [_hist_drawer, _set_drawer, _char_drawer]:
+		d.visible = false
+	_quick.visible = false
+	pose_mode = true
+	_pose_sheet.visible = true
+	avatar.set_edit_mode(_pose_freeze.button_pressed)
+	_refresh_pose_parts()
+	pose_mode_changed.emit(true)
+
+
+func close_pose() -> void:
+	pose_mode = false
+	_pose_sheet.visible = false
+	avatar.set_edit_mode(false)
+	pose_mode_changed.emit(false)
+
+
+func _refresh_pose_parts() -> void:
+	if _pose_parts_box == null or avatar == null:
+		return
+	_clear_children(_pose_parts_box)
+	for part in avatar.pose_parts():
+		var idx: int = part.idx
+		var b := Button.new()
+		b.text = str(part.label)
+		b.custom_minimum_size = Vector2(0, 64)
+		b.pressed.connect(func() -> void: select_part(idx))
+		_pose_parts_box.add_child(b)
+	_pose_other.clear()
+	_pose_other_idx.clear()
+	for ob in avatar.other_bones():
+		_pose_other.add_item(str(ob.label))
+		_pose_other_idx.append(int(ob.idx))
+	_pose_other.selected = -1
+	_pose_sel = -1
+	_pose_sel_lbl.text = "Selected: -"
+	refresh_pose_sliders()
+	_refresh_saved_poses()
+
+
+func select_part(idx: int) -> void:
+	_pose_sel = idx
+	var nm := "-"
+	if avatar != null and avatar.get("_skel") != null:
+		nm = (avatar.get("_skel") as Skeleton3D).get_bone_name(idx)
+	_pose_sel_lbl.text = "Selected: " + nm
+	refresh_pose_sliders()
+
+
+func refresh_pose_sliders() -> void:
+	if _pose_sl.is_empty():
+		return
+	_pose_syncing = true
+	var v := avatar.get_manual(_pose_sel) if _pose_sel >= 0 else Vector3.ZERO
+	(_pose_sl[0] as HSlider).value = rad_to_deg(v.x)
+	(_pose_sl[1] as HSlider).value = rad_to_deg(v.y)
+	(_pose_sl[2] as HSlider).value = rad_to_deg(v.z)
+	_pose_syncing = false
+
+
+func _on_pose_slider() -> void:
+	if _pose_syncing or _pose_sel < 0 or avatar == null:
+		return
+	avatar.set_manual(_pose_sel, Vector3(deg_to_rad((_pose_sl[0] as HSlider).value), deg_to_rad((_pose_sl[1] as HSlider).value), deg_to_rad((_pose_sl[2] as HSlider).value)))
+
+
+func _save_pose() -> void:
+	var nm := _pose_name.text.strip_edges()
+	if nm == "" or avatar == null:
+		toast("Give the pose a name first.", 2.5)
+		return
+	var all: Dictionary = api.cfg.get("poses", {})
+	var mid := str(models.current.get("id", ""))
+	var cur: Dictionary = all.get(mid, {})
+	cur[nm] = avatar.export_manual()
+	all[mid] = cur
+	api.set_value("poses", all)
+	_pose_name.text = ""
+	_refresh_saved_poses()
+	toast("Pose saved: " + nm, 2.0)
+
+
+func _refresh_saved_poses() -> void:
+	if _pose_saved_box == null or models == null:
+		return
+	_clear_children(_pose_saved_box)
+	var all: Dictionary = api.cfg.get("poses", {})
+	var cur: Dictionary = all.get(str(models.current.get("id", "")), {})
+	for nm in cur.keys():
+		var row := _hb()
+		var pname: String = nm
+		row.add_child(_btn(pname, func() -> void:
+			avatar.import_manual(cur[pname])
+			refresh_pose_sliders(), 64))
+		row.add_child(_btn("X", func() -> void:
+			cur.erase(pname)
+			all[str(models.current.get("id", ""))] = cur
+			api.set_value("poses", all)
+			_refresh_saved_poses(), 64))
+		_pose_saved_box.add_child(row)
 
 
 # ===================================================== characters picker ====

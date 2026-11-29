@@ -135,6 +135,32 @@ const ANIMS := {
 		"pose_arm_swing_r": [[0.0, 0.2], [1.6, 0.2]],
 		"pose_head_roll": [[0.0, 0.1], [1.6, 0.1]],
 	}},
+	"LookAround": {"len": 6.0, "tracks": {
+		"pose_head_yaw": [[0.0, 0.0], [1.0, 0.55], [2.4, 0.55], [3.2, -0.5], [4.6, -0.5], [6.0, 0.0]],
+		"pose_head_pitch": [[0.0, 0.0], [1.0, -0.06], [2.4, -0.06], [3.2, 0.04], [4.6, 0.04], [6.0, 0.0]],
+		"pose_head_roll": [[0.0, 0.0], [1.0, 0.05], [3.2, -0.05], [6.0, 0.0]],
+		"pose_spine_roll": [[0.0, 0.0], [1.0, -0.04], [3.2, 0.04], [6.0, 0.0]],
+		"pose_hip_yaw": [[0.0, 0.0], [1.0, 0.08], [3.2, -0.08], [6.0, 0.0]],
+	}},
+	"Stretch": {"len": 4.5, "tracks": {
+		"pose_arm_swing_l": [[0.0, 0.1], [1.2, 2.5], [3.0, 2.5], [4.5, 0.1]],
+		"pose_arm_swing_r": [[0.0, 0.1], [1.2, 2.5], [3.0, 2.5], [4.5, 0.1]],
+		"pose_forearm_l": [[0.0, 0.2], [1.2, 0.1], [3.0, 0.1], [4.5, 0.2]],
+		"pose_forearm_r": [[0.0, 0.2], [1.2, 0.1], [3.0, 0.1], [4.5, 0.2]],
+		"pose_chest_pitch": [[0.0, 0.0], [1.2, -0.14], [3.0, -0.14], [4.5, 0.0]],
+		"pose_head_pitch": [[0.0, 0.0], [1.2, -0.2], [3.0, -0.2], [4.5, 0.0]],
+		"pose_shoulder_l": [[0.0, 0.0], [1.2, 0.1], [3.0, 0.1], [4.5, 0.0]],
+		"pose_shoulder_r": [[0.0, 0.0], [1.2, 0.1], [3.0, 0.1], [4.5, 0.0]],
+	}},
+	"Sway": {"len": 4.0, "tracks": {
+		"pose_hip_roll": [[0.0, 0.0], [1.0, 0.09], [2.0, 0.0], [3.0, -0.09], [4.0, 0.0]],
+		"pose_hip_yaw": [[0.0, 0.0], [1.0, 0.05], [2.0, 0.0], [3.0, -0.05], [4.0, 0.0]],
+		"pose_head_roll": [[0.0, 0.0], [1.0, -0.06], [3.0, 0.06], [4.0, 0.0]],
+		"pose_arm_swing_l": [[0.0, 0.05], [1.0, 0.25], [2.0, 0.05], [3.0, -0.1], [4.0, 0.05]],
+		"pose_arm_swing_r": [[0.0, 0.05], [1.0, -0.1], [2.0, 0.05], [3.0, 0.25], [4.0, 0.05]],
+		"pose_forearm_l": [[0.0, 0.15], [2.0, 0.3], [4.0, 0.15]],
+		"pose_forearm_r": [[0.0, 0.3], [2.0, 0.15], [4.0, 0.3]],
+	}},
 	"Shy": {"len": 5.0, "tracks": {
 		"pose_head_pitch": [[0.0, 0.25], [2.5, 0.3], [5.0, 0.25]],
 		"pose_head_roll": [[0.0, 0.12], [2.5, 0.07], [5.0, 0.12]],
@@ -180,8 +206,12 @@ var tts: TTSAndLipSync
 var camera: Camera3D
 
 const GESTURES := {"wave": "Wave", "nod": "Nod", "shake": "ShakeHead", "shake_head": "ShakeHead", "no": "ShakeHead",
-	"bow": "Bow", "cheer": "Cheer", "dance": "Dance", "shrug": "Shrug"}
+	"bow": "Bow", "cheer": "Cheer", "dance": "Dance", "shrug": "Shrug",
+	"stretch": "Stretch", "look": "LookAround", "look_around": "LookAround", "sway": "Sway"}
 
+var edit_mode := false                  # pose editor: animation frozen, manual bone control
+var _manual: Dictionary = {}            # bone idx -> Vector3 (bend x, turn y, tilt z) in radians
+var _idle_timer := 6.0
 var _gesture := ""
 var _gesture_t := 0.0
 var _turn_tween: Tween
@@ -318,7 +348,7 @@ func _travel(state: String) -> void:
 
 
 func gesture_names() -> Array:
-	return ["wave", "nod", "shake", "bow", "cheer", "dance", "shrug"]
+	return ["wave", "nod", "shake", "bow", "cheer", "dance", "shrug", "stretch", "look"]
 
 
 ## Body control: play a named gesture (loops for ~2 cycles unless seconds is given).
@@ -377,6 +407,124 @@ func _desired_state() -> String:
 			if speaking:
 				return "Talking"
 			return "Idle_2" if int(_t / _idle_swap) % 2 == 1 else "Idle_1"
+
+
+## While she just stands, a visible idle life: look around, sway, stretch ...
+func _idle_scheduler(delta: float) -> void:
+	var e := _temp_emotion if _temp_emotion != "" else emotion
+	if speaking or _gesture != "" or e != "neutral" or _skel == null:
+		_idle_timer = maxf(_idle_timer, 4.0)
+		return
+	_idle_timer -= delta
+	if _idle_timer > 0.0:
+		return
+	_idle_timer = randf_range(7.0, 13.0)
+	var pick := ["LookAround", "Sway", "Idle_2", "LookAround", "Stretch", "Sway"]
+	var name: String = pick[randi() % pick.size()]
+	_gesture = name
+	_gesture_t = float(ANIMS[name].len) + 0.2
+
+
+func set_edit_mode(on: bool) -> void:
+	edit_mode = on
+	if _tree == null:
+		return
+	_tree.active = not on
+	if on:
+		for p in ["pose_hip_roll", "pose_hip_yaw", "pose_chest_pitch", "pose_spine_roll", "pose_head_pitch", "pose_head_yaw",
+				"pose_head_roll", "pose_arm_swing_l", "pose_arm_swing_r", "pose_forearm_l", "pose_forearm_r", "pose_shoulder_l", "pose_shoulder_r"]:
+			set(p, 0.0)
+		_fl_tgt = {}
+		_fl = {}
+	else:
+		var pb: AnimationNodeStateMachinePlayback = _tree.get("parameters/playback")
+		if pb != null:
+			pb.start(&"Idle_1")
+		_state = "Idle_1"
+
+
+# ---- manual pose (every bone that has rigging) --------------------------------
+
+## Humanoid parts that exist on this rig: [{label, idx}]
+func pose_parts() -> Array:
+	var order := [["Head", "Head"], ["Neck", "Neck"], ["UpperChest", "Upper chest"], ["Chest", "Chest"], ["Spine", "Spine"], ["Hips", "Hips"],
+		["LeftShoulder", "L shoulder"], ["LeftUpperArm", "L arm"], ["LeftForeArm", "L forearm"], ["LeftHand", "L hand"],
+		["RightShoulder", "R shoulder"], ["RightUpperArm", "R arm"], ["RightForeArm", "R forearm"], ["RightHand", "R hand"],
+		["LeftUpperLeg", "L thigh"], ["LeftLowerLeg", "L shin"], ["LeftFoot", "L foot"],
+		["RightUpperLeg", "R thigh"], ["RightLowerLeg", "R shin"], ["RightFoot", "R foot"], ["Jaw", "Jaw"]]
+	var out: Array = []
+	for o in order:
+		if _bone_map.has(o[0]):
+			out.append({"label": o[1], "idx": int(_bone_map[o[0]])})
+	return out
+
+
+## Every other bone (fingers, ears, tails ...) except the ones the spring physics drives.
+func other_bones() -> Array:
+	var out: Array = []
+	if _skel == null:
+		return out
+	var humanoid := {}
+	for k in _bone_map.keys():
+		humanoid[_bone_map[k]] = true
+	var spring := {}
+	for e in springs.bones:
+		spring[e.i] = true
+	for i in _skel.get_bone_count():
+		if humanoid.has(i) or spring.has(i) or not _lax.has(i):
+			continue
+		var low := _skel.get_bone_name(i).to_lower()
+		if low.ends_with("end") or low.contains("root") or low.contains("_end"):
+			continue
+		out.append({"label": _skel.get_bone_name(i), "idx": i})
+	return out
+
+
+func get_manual(idx: int) -> Vector3:
+	return _manual.get(idx, Vector3.ZERO)
+
+
+func set_manual(idx: int, v: Vector3) -> void:
+	v = Vector3(clampf(v.x, -1.9, 1.9), clampf(v.y, -1.9, 1.9), clampf(v.z, -1.9, 1.9))
+	if v.length() < 0.0005:
+		_manual.erase(idx)
+	else:
+		_manual[idx] = v
+
+
+func clear_manual() -> void:
+	_manual.clear()
+
+
+func export_manual() -> Dictionary:
+	var out := {}
+	for i in _manual.keys():
+		var v: Vector3 = _manual[i]
+		out[_skel.get_bone_name(i)] = [v.x, v.y, v.z]
+	return out
+
+
+func import_manual(d: Dictionary) -> void:
+	_manual.clear()
+	if _skel == null:
+		return
+	for bn in d.keys():
+		var i := _skel.find_bone(str(bn))
+		if i >= 0 and d[bn] is Array and d[bn].size() >= 3:
+			set_manual(i, Vector3(float(d[bn][0]), float(d[bn][1]), float(d[bn][2])))
+
+
+## Which rigged part is under the finger? Returns the bone index or -1.
+func pick_part(cam: Camera3D, screen_pos: Vector2) -> int:
+	var hit := _ray(cam, screen_pos)
+	if hit.is_empty():
+		return -1
+	var collider: Object = hit.collider
+	if collider is PhysicalBone3D and collider.has_meta("canon"):
+		var c := str(collider.get_meta("canon"))
+		if _bone_map.has(c):
+			return int(_bone_map[c])
+	return -1
 
 
 func set_emotion(e: String) -> void:
@@ -863,6 +1011,11 @@ func _process(delta: float) -> void:
 		_gesture_t -= delta
 		if _gesture_t <= 0.0:
 			_gesture = ""
+	if edit_mode:
+		_gesture = ""
+		_gesture_t = 0.0
+	else:
+		_idle_scheduler(delta)
 	_travel(_desired_state())
 	_update_face(delta)
 	if _holder == null:
@@ -1004,9 +1157,10 @@ func _compose_offsets() -> void:
 	var ls := float(_side.get("Left", 1.0))
 	var rs := float(_side.get("Right", -1.0))
 
-	var n1 := _n(1.0, 0.8)
-	var n2 := _n(2.0, 0.7)
-	var n3 := _n(3.0, 0.9)
+	var nm := 0.0 if edit_mode else 1.0
+	var n1 := _n(1.0, 0.8) * nm
+	var n2 := _n(2.0, 0.7) * nm
+	var n3 := _n(3.0, 0.9) * nm
 	var talk := models.mouth_open() * 0.04
 	_rot_add("Hips", _sec_p("Hips").x, pose_hip_yaw + _sec_p("Hips").y + 0.012 * n2, pose_hip_roll + _sec_p("Hips").z + 0.012 * n1 + float(fl.get("hip", 0.0)))
 	var cp := pose_chest_pitch + float(fl.get("cp", 0.0))
@@ -1015,8 +1169,9 @@ func _compose_offsets() -> void:
 	_rot_add("Chest", 0.6 * cp + chest_b * 0.6 + _sec_p("Chest").x, _sec_p("Chest").y, sroll * 0.5 + _sec_p("Chest").z - pose_hip_roll * 0.3)
 	_rot_add("UpperChest", chest_b * 0.5 - st * 0.08 + _sec_p("UpperChest").x, _sec_p("UpperChest").y, _sec_p("UpperChest").z)
 	# head + neck: animation pose + look-at IK + springs
-	var yaw := pose_head_yaw + _look.x + float(fl.get("hy", 0.0)) + 0.04 * n1
-	var pitch := pose_head_pitch + _look.y + float(fl.get("hp", 0.0)) + 0.025 * n2 + talk
+	var look_w := 0.0 if edit_mode else 1.0
+	var yaw := pose_head_yaw + _look.x * look_w + float(fl.get("hy", 0.0)) + 0.04 * n1
+	var pitch := pose_head_pitch + _look.y * look_w + float(fl.get("hp", 0.0)) + 0.025 * n2 + talk
 	_rot_add("Neck", pitch * 0.4 + _sec_p("Neck").x, yaw * 0.4 + _sec_p("Neck").y, (pose_head_roll + float(fl.get("hr", 0.0)) + 0.025 * n3) * 0.4 + _sec_p("Neck").z)
 	_rot_add("Head", pitch * 0.6 + _sec_p("Head").x, yaw * 0.6 + _sec_p("Head").y, (pose_head_roll + float(fl.get("hr", 0.0)) + 0.025 * n3) * 0.6 + _sec_p("Head").z)
 	for ei in _eye_bones:
@@ -1033,6 +1188,10 @@ func _compose_offsets() -> void:
 	_rot_add("RightUpperArm", -(pose_arm_swing_r + float(fl.get("ar", 0.0)) + 0.025 * n3) + _sec_p("RightUpperArm").x, 0.0, _sec_p("RightUpperArm").z - rs * shr_t * 0.9)
 	_rot_add("LeftForeArm", -(pose_forearm_l + float(fl.get("fl", 0.0)) + 0.03 * n1), 0.0, 0.0)
 	_rot_add("RightForeArm", -(pose_forearm_r + float(fl.get("fr", 0.0)) + 0.03 * n2), 0.0, 0.0)
+	# manual pose from the editor (works for every bone that exists on the rig)
+	for mi in _manual.keys():
+		var mv: Vector3 = _manual[mi]
+		_rot_add(int(mi), mv.x, mv.y, mv.z)
 
 
 func _apply_eye_blink() -> void:

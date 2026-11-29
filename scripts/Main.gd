@@ -58,6 +58,7 @@ func _ready() -> void:
 
 	models.model_equipped.connect(_on_model_equipped)
 	avatar.touched.connect(_on_avatar_touched)
+	ui.pose_mode_changed.connect(_on_pose_mode)
 	brain.emotion_changed.connect(avatar.set_emotion)
 
 	_apply_camera(1.0)
@@ -95,6 +96,19 @@ func _on_model_equipped(info: Dictionary) -> void:
 	_t_dist = clampf(h * 1.85, 2.2, 4.2)
 	_t_yaw = 0.0
 	_t_pitch = 0.08
+
+
+var _pose_saved_cam := Vector2.ZERO
+
+func _on_pose_mode(on: bool) -> void:
+	if on:
+		_pose_saved_cam = Vector2(_t_pivot, _t_dist)
+		# look at the hips-ish height so the upper body sits in the top half of the screen
+		_t_pivot = float(models.current.get("height", 1.65)) * 0.40
+		_t_dist = clampf(_t_dist * 1.05, 2.4, 3.6)
+	else:
+		_t_pivot = _pose_saved_cam.x
+		_t_dist = _pose_saved_cam.y
 
 
 func _on_avatar_touched(region: String, strength: float, _pos: Vector3) -> void:
@@ -151,6 +165,12 @@ func _begin_press(pos: Vector2) -> void:
 	_moved = 0.0
 	_swipe_notified = false
 	brain.notify_user_activity()
+	if ui.pose_mode:
+		var part := avatar.pick_part(camera, pos)
+		if part >= 0:
+			ui.select_part(part)
+		_mode = "posedrag" if ui._pose_sel >= 0 else "orbit"
+		return
 	if avatar.pick(camera, pos):
 		_mode = "avatar"
 		avatar.set_look_target_screen(camera, pos)
@@ -162,6 +182,14 @@ func _begin_press(pos: Vector2) -> void:
 func _drag(sd: InputEventScreenDrag) -> void:
 	_moved += sd.relative.length()
 	brain.notify_user_activity()
+	if _mode == "posedrag":
+		var sel: int = ui._pose_sel
+		var mv := avatar.get_manual(sel)
+		mv.y += sd.relative.x * 0.012          # horizontal drag: turn
+		mv.x += sd.relative.y * 0.012          # vertical drag: bend
+		avatar.set_manual(sel, mv)
+		ui.refresh_pose_sliders()
+		return
 	if _mode == "orbit":
 		_t_yaw -= sd.relative.x * 0.0055
 		_t_pitch = clampf(_t_pitch + sd.relative.y * 0.0040, -0.35, 0.85)
