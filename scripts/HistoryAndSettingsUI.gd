@@ -6,11 +6,14 @@ extends CanvasLayer
 
 signal open_requested(what: String)
 
-const C_PANEL := Color(0.07, 0.07, 0.14, 0.80)
-const C_BORDER := Color(1, 1, 1, 0.16)
-const C_ACCENT := Color(0.70, 0.50, 1.0, 0.95)
-const C_TEXT := Color(0.95, 0.95, 1.0, 1.0)
-const C_DIM := Color(0.78, 0.78, 0.9, 0.75)
+const C_PANEL := Color(0.075, 0.09, 0.115, 0.985)     # slate, opaque
+const C_BAR := Color(0.075, 0.09, 0.115, 0.82)
+const C_CARD := Color(1, 1, 1, 0.045)
+const C_BORDER := Color(1, 1, 1, 0.09)
+const C_ACCENT := Color(0.231, 0.510, 0.965, 1.0)    # blue
+const C_TEXT := Color(0.93, 0.95, 0.98, 1.0)
+const C_DIM := Color(0.62, 0.67, 0.75, 1.0)
+const C_ERR := Color(0.94, 0.33, 0.35, 1.0)
 const PROVIDERS := {
 	"Groq": "https://api.groq.com/openai/v1",
 	"Gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -155,43 +158,80 @@ func _style(bg: Color, radius: int = 24, border: Color = C_BORDER, bw: int = 2) 
 	s.set_corner_radius_all(radius)
 	s.border_color = border
 	s.set_border_width_all(bw)
-	s.content_margin_left = 22
-	s.content_margin_right = 22
-	s.content_margin_top = 12
-	s.content_margin_bottom = 12
+	s.content_margin_left = 20
+	s.content_margin_right = 20
+	s.content_margin_top = 10
+	s.content_margin_bottom = 10
 	s.anti_aliasing = true
 	return s
 
 
 func _make_theme() -> Theme:
 	var th := Theme.new()
-	th.default_font_size = 32
+	th.default_font_size = 28
 	for type in ["Button", "OptionButton", "CheckButton"]:
-		th.set_stylebox("normal", type, _style(Color(1, 1, 1, 0.10), 22))
-		th.set_stylebox("hover", type, _style(Color(1, 1, 1, 0.16), 22))
-		th.set_stylebox("pressed", type, _style(Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.45), 22, C_ACCENT))
-		th.set_stylebox("hover_pressed", type, _style(Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.55), 22, C_ACCENT))
-		th.set_stylebox("disabled", type, _style(Color(1, 1, 1, 0.04), 22))
+		th.set_stylebox("normal", type, _style(Color(1, 1, 1, 0.07), 16, C_BORDER, 1))
+		th.set_stylebox("hover", type, _style(Color(1, 1, 1, 0.11), 16, C_BORDER, 1))
+		th.set_stylebox("pressed", type, _style(Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.30), 16, C_ACCENT, 2))
+		th.set_stylebox("hover_pressed", type, _style(Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.38), 16, C_ACCENT, 2))
+		th.set_stylebox("disabled", type, _style(Color(1, 1, 1, 0.03), 16, C_BORDER, 1))
 		th.set_stylebox("focus", type, StyleBoxEmpty.new())
 		th.set_color("font_color", type, C_TEXT)
 		th.set_color("font_pressed_color", type, Color.WHITE)
 		th.set_color("font_hover_color", type, Color.WHITE)
+		th.set_color("font_hover_pressed_color", type, Color.WHITE)
 		th.set_color("font_disabled_color", type, C_DIM)
-	th.set_stylebox("normal", "LineEdit", _style(Color(0, 0, 0, 0.38), 22))
-	th.set_stylebox("focus", "LineEdit", _style(Color(0, 0, 0, 0.45), 22, C_ACCENT))
+		th.set_constant("h_separation", type, 10)
+	# primary (filled blue) button variation
+	th.set_type_variation("PrimaryButton", "Button")
+	th.set_stylebox("normal", "PrimaryButton", _style(C_ACCENT, 16, C_ACCENT, 0))
+	th.set_stylebox("hover", "PrimaryButton", _style(C_ACCENT.lightened(0.1), 16, C_ACCENT, 0))
+	th.set_stylebox("pressed", "PrimaryButton", _style(C_ACCENT.darkened(0.15), 16, C_ACCENT, 0))
+	th.set_stylebox("disabled", "PrimaryButton", _style(Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.3), 16, C_ACCENT, 0))
+	th.set_color("font_color", "PrimaryButton", Color.WHITE)
+	th.set_color("font_hover_color", "PrimaryButton", Color.WHITE)
+	th.set_color("font_pressed_color", "PrimaryButton", Color.WHITE)
+	th.set_stylebox("normal", "LineEdit", _style(Color(0, 0, 0, 0.30), 16, C_BORDER, 1))
+	th.set_stylebox("focus", "LineEdit", _style(Color(0, 0, 0, 0.38), 16, C_ACCENT, 2))
 	th.set_color("font_color", "LineEdit", C_TEXT)
 	th.set_color("font_placeholder_color", "LineEdit", C_DIM)
-	th.set_stylebox("panel", "PanelContainer", _style(C_PANEL, 34))
-	th.set_stylebox("panel", "TabContainer", _style(Color(0, 0, 0, 0.18), 22))
-	th.set_stylebox("tab_selected", "TabContainer", _style(Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.5), 18, C_ACCENT))
-	th.set_stylebox("tab_unselected", "TabContainer", _style(Color(1, 1, 1, 0.07), 18))
-	th.set_stylebox("tab_hovered", "TabContainer", _style(Color(1, 1, 1, 0.14), 18))
+	th.set_color("caret_color", "LineEdit", C_ACCENT)
+	th.set_stylebox("panel", "PanelContainer", _style(C_PANEL, 28, C_BORDER, 1))
+	th.set_stylebox("panel", "TabContainer", _style(Color(0, 0, 0, 0.0), 0, Color(0, 0, 0, 0), 0))
+	th.set_stylebox("tab_selected", "TabContainer", _style(C_ACCENT, 14, C_ACCENT, 0))
+	th.set_stylebox("tab_unselected", "TabContainer", _style(Color(1, 1, 1, 0.06), 14, C_BORDER, 0))
+	th.set_stylebox("tab_hovered", "TabContainer", _style(Color(1, 1, 1, 0.12), 14, C_BORDER, 0))
 	th.set_color("font_selected_color", "TabContainer", Color.WHITE)
 	th.set_color("font_unselected_color", "TabContainer", C_DIM)
-	th.set_font_size("font_size", "TabContainer", 28)
+	th.set_color("font_hovered_color", "TabContainer", Color.WHITE)
+	th.set_font_size("font_size", "TabContainer", 26)
+	th.set_constant("side_margin", "TabContainer", 0)
 	th.set_color("font_color", "Label", C_TEXT)
-	th.set_constant("separation", "VBoxContainer", 14)
-	th.set_constant("separation", "HBoxContainer", 12)
+	var gi := Image.create(44, 44, false, Image.FORMAT_RGBA8)
+	gi.fill(Color(0, 0, 0, 0))
+	for yy in 44:
+		for xx in 44:
+			if Vector2(xx - 21.5, yy - 21.5).length() <= 20.0:
+				gi.set_pixel(xx, yy, Color.WHITE if Vector2(xx - 21.5, yy - 21.5).length() > 13.0 else C_ACCENT)
+	var gt := ImageTexture.create_from_image(gi)
+	th.set_icon("grabber", "HSlider", gt)
+	th.set_icon("grabber_highlight", "HSlider", gt)
+	th.set_icon("grabber_disabled", "HSlider", gt)
+	var sl_bg := StyleBoxFlat.new()
+	sl_bg.bg_color = Color(1, 1, 1, 0.12)
+	sl_bg.set_corner_radius_all(6)
+	sl_bg.content_margin_top = 6
+	sl_bg.content_margin_bottom = 6
+	th.set_stylebox("slider", "HSlider", sl_bg)
+	var sl_fill := StyleBoxFlat.new()
+	sl_fill.bg_color = C_ACCENT
+	sl_fill.set_corner_radius_all(6)
+	sl_fill.content_margin_top = 6
+	sl_fill.content_margin_bottom = 6
+	th.set_stylebox("grabber_area", "HSlider", sl_fill)
+	th.set_stylebox("grabber_area_highlight", "HSlider", sl_fill)
+	th.set_constant("separation", "VBoxContainer", 12)
+	th.set_constant("separation", "HBoxContainer", 10)
 	return th
 
 
@@ -206,10 +246,12 @@ func _lbl(text: String, color: Color = C_TEXT, size: int = 0) -> Label:
 	return l
 
 
-func _btn(text: String, cb: Callable, min_h: int = 84) -> Button:
+func _btn(text: String, cb: Callable, min_h: int = 76, primary: bool = false) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.custom_minimum_size = Vector2(0, min_h)
+	if primary:
+		b.theme_type_variation = "PrimaryButton"
 	b.pressed.connect(cb)
 	return b
 
@@ -219,7 +261,7 @@ func _edit(placeholder: String, text: String = "", secret: bool = false) -> Line
 	e.placeholder_text = placeholder
 	e.text = text
 	e.secret = secret
-	e.custom_minimum_size = Vector2(0, 84)
+	e.custom_minimum_size = Vector2(0, 76)
 	e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	return e
 
@@ -275,20 +317,27 @@ func _build_hud() -> void:
 	_ignore(top)
 	col.add_child(top)
 	var pill := PanelContainer.new()
-	pill.add_theme_stylebox_override("panel", _style(Color(0.07, 0.07, 0.14, 0.72), 40, C_BORDER, 1))
+	pill.add_theme_stylebox_override("panel", _style(C_BAR, 22, C_BORDER, 1))
+	pill.custom_minimum_size = Vector2(0, 68)
+	pill.clip_contents = true
 	pill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top.add_child(pill)
-	_status = _lbl("...", C_TEXT, 28)
+	_status = _lbl("...", C_TEXT, 26)
+	_status.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_status.clip_text = true
+	_status.custom_minimum_size = Vector2(10, 0)
 	_status.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	pill.add_child(_status)
-	top.add_child(_btn("Quick", func() -> void: _quick.visible = not _quick.visible, 76))
-	top.add_child(_btn("Chat", func() -> void: open_history(0), 76))
-	top.add_child(_btn("Setup", func() -> void: open_settings(0), 76))
+	top.add_child(_btn("Quick", func() -> void: _quick.visible = not _quick.visible, 68))
+	top.add_child(_btn("Chat", func() -> void: open_history(0), 68))
+	top.add_child(_btn("Setup", func() -> void: open_settings(0), 68))
 
 	# --- quick panel (collapsed by default): model + voice switch + auto-think
 	_quick = PanelContainer.new()
+	_quick.add_theme_stylebox_override("panel", _style(C_PANEL, 22, C_BORDER, 1))
 	_quick.visible = false
 	col.add_child(_quick)
 	var qv := _vb()
@@ -322,27 +371,28 @@ func _build_hud() -> void:
 
 	# --- subtitle bubble
 	_subtitle_panel = PanelContainer.new()
+	_subtitle_panel.add_theme_stylebox_override("panel", _style(C_PANEL, 24, C_BORDER, 1))
 	_subtitle_panel.visible = false
 	col.add_child(_subtitle_panel)
-	_subtitle = _lbl("", C_TEXT, 34)
+	_subtitle = _lbl("", C_TEXT, 30)
 	_subtitle_panel.add_child(_subtitle)
 
 	# --- input row
 	var row := _hb()
 	_ignore(row)
 	col.add_child(row)
-	_mic_btn = _btn("Mic", _on_mic_pressed, 100)
-	_mic_btn.custom_minimum_size.x = 130
+	_mic_btn = _btn("Mic", _on_mic_pressed, 84)
+	_mic_btn.custom_minimum_size.x = 112
 	row.add_child(_mic_btn)
 	_input = _edit("Message...")
-	_input.custom_minimum_size.y = 100
+	_input.custom_minimum_size.y = 84
 	_input.text_submitted.connect(_on_send)
 	_input.text_changed.connect(func(_t: String) -> void:
 		if brain != null:
 			brain.notify_user_activity())
 	row.add_child(_input)
-	var send := _btn("Send", func() -> void: _on_send(_input.text), 100)
-	send.custom_minimum_size.x = 150
+	var send := _btn("Send", func() -> void: _on_send(_input.text), 84, true)
+	send.custom_minimum_size.x = 132
 	row.add_child(send)
 
 
@@ -401,9 +451,9 @@ func _show_bubble(text: String, is_err: bool) -> void:
 	_subtitle_panel.modulate.a = 1.0
 	_bubble_err = is_err
 	if is_err:
-		_subtitle_panel.add_theme_stylebox_override("panel", _style(Color(0.35, 0.07, 0.1, 0.88), 30, Color(1, 0.35, 0.4, 0.8), 2))
+		_subtitle_panel.add_theme_stylebox_override("panel", _style(Color(0.22, 0.08, 0.1, 0.98), 24, C_ERR, 1))
 	else:
-		_subtitle_panel.remove_theme_stylebox_override("panel")
+		_subtitle_panel.add_theme_stylebox_override("panel", _style(C_PANEL, 24, C_BORDER, 1))
 
 
 func _on_busy(text: String) -> void:
@@ -480,8 +530,10 @@ func _refresh_slots() -> void:
 	_clear_children(_model_bar)
 	var cur_id := str(models.current.get("id", ""))
 	for s in models.get_slots():
+		if not s.available:
+			continue
 		var b := Button.new()
-		b.text = str(s.label) if s.available else "%s (no file)" % s.label
+		b.text = str(s.label).capitalize()
 		b.custom_minimum_size = Vector2(0, 80)
 		b.toggle_mode = true
 		b.button_group = _model_group
@@ -558,20 +610,21 @@ func _sync_voice_ui() -> void:
 func _make_drawer(title: String, on_close: Callable) -> Array:
 	var d := PanelContainer.new()
 	d.set_anchors_preset(Control.PRESET_FULL_RECT)
-	d.offset_left = 20
-	d.offset_right = -20
-	d.offset_top = 150 + _safe_top
-	d.offset_bottom = -20
+	d.offset_left = 14
+	d.offset_right = -14
+	d.offset_top = 110 + _safe_top
+	d.offset_bottom = -14
+	d.clip_contents = true
 	d.visible = false
 	_root.add_child(d)
 	var v := VBoxContainer.new()
 	d.add_child(v)
 	var head := _hb()
 	v.add_child(head)
-	var t := _lbl(title, Color.WHITE, 40)
+	var t := _lbl(title, Color.WHITE, 36)
 	t.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	head.add_child(t)
-	head.add_child(_btn("Close", on_close, 76))
+	head.add_child(_btn("Close", on_close, 68))
 	return [d, v]
 
 
@@ -704,31 +757,51 @@ func _refresh_history() -> void:
 
 
 func _make_msg_row(e: Dictionary) -> Control:
-	var pc := PanelContainer.new()
 	var role := str(e.role)
-	var tint := Color(0.2, 0.18, 0.34, 0.8)
+	var outer := HBoxContainer.new()
+	outer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var pc := PanelContainer.new()
+	pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pc.size_flags_stretch_ratio = 5.0
+	var bg := Color(1, 1, 1, 0.07)
+	var bd := C_BORDER
 	if role == "user":
-		tint = Color(0.16, 0.26, 0.4, 0.8)
-	elif role == "event":
-		tint = Color(0.15, 0.15, 0.18, 0.7)
+		bg = Color(C_ACCENT.r, C_ACCENT.g, C_ACCENT.b, 0.32)
+		bd = C_ACCENT
 	elif role == "error":
-		tint = Color(0.35, 0.08, 0.1, 0.8)
-	pc.add_theme_stylebox_override("panel", _style(tint, 24, C_BORDER, 1))
+		bg = Color(0.3, 0.09, 0.11, 0.9)
+		bd = C_ERR
+	elif role == "event":
+		bg = Color(1, 1, 1, 0.03)
+	pc.add_theme_stylebox_override("panel", _style(bg, 20, bd, 1))
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spacer.size_flags_stretch_ratio = 1.0
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if role == "user":
+		outer.add_child(spacer)
+		outer.add_child(pc)
+	else:
+		outer.add_child(pc)
+		outer.add_child(spacer)
 	var v := _vb()
 	pc.add_child(v)
 	var who := "You"
 	if role == "assistant":
-		who = "%s [%s]" % [tts.get_persona().name, str(e.get("emotion", ""))]
+		who = "%s  -  %s" % [tts.get_persona().name, str(e.get("emotion", ""))]
 	elif role == "event":
 		who = "Event"
 	elif role == "error":
 		who = "Problem"
-	v.add_child(_lbl("%s  %s" % [who, str(e.get("time", ""))], C_DIM, 24))
-	v.add_child(_lbl(str(e.text), C_TEXT, 30))
+	v.add_child(_lbl("%s   %s" % [who, str(e.get("time", "")).substr(11, 5)], C_DIM, 22))
+	v.add_child(_lbl(str(e.text), C_TEXT, 28))
 	if role == "assistant":
 		var txt := str(e.text)
-		v.add_child(_btn("Replay voice", func() -> void: tts.speak(txt), 64))
-	return pc
+		var rb := _btn("Replay voice", func() -> void: tts.speak(txt), 56)
+		rb.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		rb.add_theme_font_size_override("font_size", 22)
+		v.add_child(rb)
+	return outer
 
 
 func _refresh_memory() -> void:
@@ -755,11 +828,11 @@ func _refresh_memory() -> void:
 func _section(page: VBoxContainer, title: String) -> VBoxContainer:
 	var pc := PanelContainer.new()
 	pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	pc.add_theme_stylebox_override("panel", _style(Color(1, 1, 1, 0.05), 26, C_BORDER, 1))
+	pc.add_theme_stylebox_override("panel", _style(C_CARD, 20, C_BORDER, 1))
 	page.add_child(pc)
 	var inner := _vb()
 	pc.add_child(inner)
-	inner.add_child(_lbl(title, C_ACCENT.lightened(0.35), 30))
+	inner.add_child(_lbl(title, C_ACCENT.lightened(0.3), 28))
 	return inner
 
 
@@ -830,7 +903,7 @@ func _build_api_tab(v: VBoxContainer) -> void:
 	v = _section(page, "Save & test")
 	v.add_child(_btn("Save settings", func() -> void:
 		_save_api_fields()
-		_api_status.text = "Saved."))
+		_api_status.text = "Saved.", 76, true))
 	v.add_child(_btn("Test connection", _on_test_connection))
 	_api_status = _lbl("", C_DIM, 26)
 	v.add_child(_api_status)

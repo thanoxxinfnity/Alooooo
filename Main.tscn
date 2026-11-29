@@ -10,10 +10,10 @@
 [ext_resource type="Script" path="res://scripts/HistoryAndSettingsUI.gd" id="8_ui"]
 
 [sub_resource type="ProceduralSkyMaterial" id="sky_mat"]
-sky_top_color = Color(0.09, 0.1, 0.24, 1)
-sky_horizon_color = Color(0.42, 0.34, 0.55, 1)
-ground_bottom_color = Color(0.06, 0.05, 0.1, 1)
-ground_horizon_color = Color(0.42, 0.34, 0.55, 1)
+sky_top_color = Color(0.05, 0.06, 0.09, 1)
+sky_horizon_color = Color(0.16, 0.18, 0.23, 1)
+ground_bottom_color = Color(0.05, 0.06, 0.08, 1)
+ground_horizon_color = Color(0.16, 0.18, 0.23, 1)
 
 [sub_resource type="Sky" id="sky_res"]
 sky_material = SubResource("sky_mat")
@@ -33,7 +33,7 @@ radial_segments = 48
 rings = 1
 
 [sub_resource type="StandardMaterial3D" id="floor_mat"]
-albedo_color = Color(0.13, 0.11, 0.2, 1)
+albedo_color = Color(0.11, 0.125, 0.15, 1)
 roughness = 0.85
 
 [node name="Main" type="Node3D"]

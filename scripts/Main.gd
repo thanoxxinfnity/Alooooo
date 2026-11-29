@@ -70,18 +70,18 @@ func _setup_lights() -> void:
 	# 3-point studio rig. Only the key light casts (cheap) shadows.
 	key_light.rotation_degrees = Vector3(-38.0, 32.0, 0.0)
 	key_light.light_energy = 0.8
-	key_light.light_color = Color(1.0, 0.96, 0.9)
+	key_light.light_color = Color(1.0, 0.98, 0.95)
 	key_light.shadow_enabled = true
 	key_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	key_light.directional_shadow_max_distance = 8.0
 	key_light.shadow_bias = 0.03
 	fill_light.rotation_degrees = Vector3(-18.0, -55.0, 0.0)
 	fill_light.light_energy = 0.22
-	fill_light.light_color = Color(0.72, 0.8, 1.0)
+	fill_light.light_color = Color(0.8, 0.86, 1.0)
 	fill_light.shadow_enabled = false
 	rim_light.rotation_degrees = Vector3(-14.0, 165.0, 0.0)
 	rim_light.light_energy = 0.5
-	rim_light.light_color = Color(1.0, 0.72, 0.85)
+	rim_light.light_color = Color(0.85, 0.9, 1.0)
 	rim_light.shadow_enabled = false
 
 
