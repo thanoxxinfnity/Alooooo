@@ -202,9 +202,11 @@ func local_touch_emotion(region: String, strength: float) -> String:
 	return "surprised"
 
 
-func on_touch(region: String, strength: float) -> void:
+func on_touch(region: String, strength: float, emotion_hint: String = "") -> void:
 	var now := Time.get_ticks_msec() / 1000.0
 	var local := local_touch_emotion(region, strength)
+	if emotion_hint != "" and local != "angry":
+		local = emotion_hint            # the reaction she actually showed (headpat -> shy, tickle -> happy ...)
 	emotion_changed.emit(local)
 	_silence = 0.0
 	if tts.is_speaking():
@@ -222,7 +224,10 @@ func on_touch(region: String, strength: float) -> void:
 		force = "hard"
 	elif strength > 1.2:
 		force = "firm"
-	_add_entry("event", "The user touched / pushed my %s on the screen (%s force). My instinctive reaction: %s." % [region, force, local])
+	var what := region.replace("her ", "my ").replace("the top of my head", "the top of my head")
+	if not (what.begins_with("my ") or what.begins_with("the ")):
+		what = "my " + what
+	_add_entry("event", "The user touched %s on the screen (%s force). My instinctive reaction: %s." % [what, force, local])
 	await _ask("")
 
 

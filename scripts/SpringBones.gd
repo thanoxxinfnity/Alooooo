@@ -101,6 +101,14 @@ func _params(kind: String) -> Array:
 			return [10.0, 0.4, 0.6]
 
 
+## Give every hair / cloth point a push (world-space direction), e.g. when she is touched.
+func kick(world_dir: Vector3, amount: float, only_kind: String = "") -> void:
+	for b in bones:
+		if only_kind != "" and str(b.kind) != only_kind:
+			continue
+		b.cur = (b.cur as Vector3) + world_dir.normalized() * amount * float(b.len)
+
+
 func step(dt: float) -> void:
 	if skel == null or bones.is_empty() or not enabled:
 		return

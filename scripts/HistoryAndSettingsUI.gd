@@ -102,6 +102,7 @@ var _rig_label: Label
 var _cal_sliders: Array = []
 var _flip_chk: CheckButton
 var _springs_chk: CheckButton
+var _hap_chk: CheckButton
 var _sl_spring: HSlider
 var _sl_yaw: HSlider
 var _char_drawer: PanelContainer
@@ -184,6 +185,7 @@ func setup(p_api: APIClient, p_models: ModelManager, p_tts: TTSAndLipSync, p_bra
 	_refresh_memory()
 	_flip_chk.button_pressed = bool(api.cfg.get("flip_facing", false))
 	_springs_chk.button_pressed = bool(api.cfg.get("springs", true))
+	_hap_chk.button_pressed = bool(api.cfg.get("haptics", true))
 	_sl_spring.value = float(api.cfg.get("spring_strength", 1.0))
 	_ragdoll_chk.button_pressed = bool(api.cfg.get("ragdoll", false))
 	_refresh_state()
@@ -1482,6 +1484,12 @@ func _build_avatar_tab(v: VBoxContainer) -> void:
 		api.set_value("flip_facing", on)
 		models.apply_facing())
 	v.add_child(_flip_chk)
+	_hap_chk = CheckButton.new()
+	_hap_chk.text = "Touch vibration"
+	_hap_chk.toggled.connect(func(on: bool) -> void:
+		if not _syncing:
+			api.set_value("haptics", on))
+	v.add_child(_hap_chk)
 	_springs_chk = CheckButton.new()
 	_springs_chk.text = "Hair & cloth physics"
 	_springs_chk.toggled.connect(func(on: bool) -> void:

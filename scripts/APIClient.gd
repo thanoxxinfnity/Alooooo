@@ -33,6 +33,7 @@ const DEFAULTS := {
 	"flip_facing": false,
 	"ragdoll": false,
 	"springs": true,
+	"haptics": true,
 	"spring_strength": 1.0,
 	"cfg_version": 3,
 }

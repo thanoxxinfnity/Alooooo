@@ -111,8 +111,8 @@ func _on_pose_mode(on: bool) -> void:
 		_t_dist = _pose_saved_cam.y
 
 
-func _on_avatar_touched(region: String, strength: float, _pos: Vector3) -> void:
-	brain.on_touch(region, strength)
+func _on_avatar_touched(region: String, strength: float, _pos: Vector3, emotion: String) -> void:
+	brain.on_touch(region, strength, emotion)
 
 
 # ================================================================= input ====

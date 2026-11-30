@@ -7,7 +7,7 @@ extends Node
 ##  - hybrid active ragdoll: PhysicalBone3D bodies PD-driven toward the pose
 ##  - screen poke / push raycasts that apply physical impulses
 
-signal touched(region: String, strength: float, world_pos: Vector3)
+signal touched(region: String, strength: float, world_pos: Vector3, emotion: String)
 
 const RAGDOLL_BONES := ["Spine", "Chest", "UpperChest", "Neck", "Head", "LeftUpperArm", "RightUpperArm", "LeftForeArm", "RightForeArm"]
 const PHYS_LAYER_BIT := 2        # collision layer value used only for picking
@@ -257,6 +257,10 @@ var _fl: Dictionary = {}              # current flinch (touch reaction) offsets
 var _fl_tgt: Dictionary = {}
 var _fl_hold := 0.0
 var _last_react := -10.0
+var _react_blink := 0.0
+var _react_blink_tgt := 0.0
+var _react_t := 0.0
+var _shake_t := 0.0
 var _blink_t := -1.0
 var _next_blink := 3.0
 var _look_target := Vector3.ZERO
@@ -512,19 +516,6 @@ func import_manual(d: Dictionary) -> void:
 		var i := _skel.find_bone(str(bn))
 		if i >= 0 and d[bn] is Array and d[bn].size() >= 3:
 			set_manual(i, Vector3(float(d[bn][0]), float(d[bn][1]), float(d[bn][2])))
-
-
-## Which rigged part is under the finger? Returns the bone index or -1.
-func pick_part(cam: Camera3D, screen_pos: Vector2) -> int:
-	var hit := _ray(cam, screen_pos)
-	if hit.is_empty():
-		return -1
-	var collider: Object = hit.collider
-	if collider is PhysicalBone3D and collider.has_meta("canon"):
-		var c := str(collider.get_meta("canon"))
-		if _bone_map.has(c):
-			return int(_bone_map[c])
-	return -1
 
 
 func set_emotion(e: String) -> void:
@@ -847,12 +838,308 @@ func _ray(cam: Camera3D, screen_pos: Vector2) -> Dictionary:
 	return hit
 
 
+# ---- full-body picking: ray vs. capsule segments along the rig ---------------
+const SEG_DEFS := [
+	["Head", "", 0.115, 0.2], ["Neck", "Head", 0.05, 0.0], ["UpperChest", "Neck", 0.14, 0.0],
+	["Chest", "UpperChest", 0.145, 0.0], ["Spine", "Chest", 0.145, 0.0], ["Hips", "Spine", 0.15, 0.0],
+	["LeftShoulder", "LeftUpperArm", 0.055, 0.0], ["LeftUpperArm", "LeftForeArm", 0.058, 0.0],
+	["LeftForeArm", "LeftHand", 0.048, 0.0], ["LeftHand", "", 0.055, 0.09],
+	["RightShoulder", "RightUpperArm", 0.055, 0.0], ["RightUpperArm", "RightForeArm", 0.058, 0.0],
+	["RightForeArm", "RightHand", 0.048, 0.0], ["RightHand", "", 0.055, 0.09],
+	["LeftUpperLeg", "LeftLowerLeg", 0.09, 0.0], ["LeftLowerLeg", "LeftFoot", 0.065, 0.0], ["LeftFoot", "", 0.06, 0.12],
+	["RightUpperLeg", "RightLowerLeg", 0.09, 0.0], ["RightLowerLeg", "RightFoot", 0.065, 0.0], ["RightFoot", "", 0.06, 0.12],
+]
+
+
+func _bone_world(canon: String) -> Vector3:
+	var idx: int = _bone_map.get(canon, -1)
+	if idx < 0 or _skel == null:
+		return Vector3.INF
+	return _skel.global_transform * _skel.get_bone_global_pose(idx).origin
+
+
+func _segments() -> Array:
+	var out: Array = []
+	var fwd := _holder.global_transform.basis.orthonormalized() * Vector3.BACK
+	for d in SEG_DEFS:
+		var a := _bone_world(d[0])
+		if a == Vector3.INF:
+			continue
+		var b := Vector3.INF
+		if d[1] != "":
+			b = _bone_world(d[1])
+		if b == Vector3.INF:
+			var idx: int = _bone_map[d[0]]
+			var par := _skel.get_bone_parent(idx)
+			var dir := Vector3.UP
+			if str(d[0]).ends_with("Foot"):
+				dir = (fwd - Vector3.UP * 0.2).normalized()
+			elif par >= 0:
+				var pp: Vector3 = _skel.global_transform * _skel.get_bone_global_pose(par).origin
+				dir = (a - pp).normalized()
+			b = a + dir * float(d[3]) * maxf(_holder.scale.x, 0.01)
+		out.append({"canon": d[0], "a": a, "b": b, "r": float(d[2]) * maxf(_holder.scale.x, 0.5)})
+	# pelvis: between the hip joint and the middle of the thighs
+	var h := _bone_world("Hips")
+	var l := _bone_world("LeftUpperLeg")
+	var r2 := _bone_world("RightUpperLeg")
+	if h != Vector3.INF and l != Vector3.INF and r2 != Vector3.INF:
+		out.append({"canon": "Hips", "a": h, "b": (l + r2) * 0.5, "r": 0.15 * maxf(_holder.scale.x, 0.5)})
+	return out
+
+
+func _ray_seg(o: Vector3, u: Vector3, a: Vector3, b: Vector3) -> Dictionary:
+	var v := b - a
+	var r := o - a
+	var bb := u.dot(v)
+	var cc := v.dot(v)
+	var dd := u.dot(r)
+	var ee := v.dot(r)
+	var den := cc - bb * bb
+	var sp := 0.0
+	if den > 0.000001:
+		sp = clampf((ee - bb * dd) / den, 0.0, 1.0)
+	elif cc > 0.000001:
+		sp = clampf(ee / cc, 0.0, 1.0)
+	var t := maxf(0.0, sp * bb - dd)
+	var q := a + v * sp
+	var p := o + u * t
+	return {"dist": p.distance_to(q), "t": t, "s": sp, "q": q, "p": p}
+
+
+## Which part of the body is under the finger? {} when nothing.
+func _pick(cam: Camera3D, screen_pos: Vector2) -> Dictionary:
+	if _skel == null or _holder == null or _bone_map.is_empty():
+		return {}
+	var o := cam.project_ray_origin(screen_pos)
+	var u := cam.project_ray_normal(screen_pos)
+	var fwd := _holder.global_transform.basis.orthonormalized() * Vector3.BACK
+	var best := {}
+	var best_score := INF
+	for seg in _segments():
+		var res := _ray_seg(o, u, seg.a, seg.b)
+		var r: float = seg.r
+		if res.dist > r * 1.4:
+			continue
+		var score: float = res.t + (0.6 if res.dist > r else 0.0)
+		if score < best_score:
+			best_score = score
+			var q: Vector3 = res.q
+			var outward: Vector3 = ((res.p as Vector3) - q).normalized() if res.dist > 0.0001 else (o - q).normalized()
+			best = {"canon": seg.canon, "s": res.s, "r": r, "q": q, "normal": outward, "position": q + outward * minf(res.dist, r),
+				"front": (o - q).dot(fwd) > 0.0, "ray_dir": u}
+	return best
+
+
 func pick(cam: Camera3D, screen_pos: Vector2) -> bool:
+	if _skel != null and not _bone_map.is_empty():
+		return not _pick(cam, screen_pos).is_empty()
 	return not _ray(cam, screen_pos).is_empty()
+
+
+func pick_part(cam: Camera3D, screen_pos: Vector2) -> int:
+	var hit := _pick(cam, screen_pos)
+	if hit.is_empty():
+		return -1
+	return int(_bone_map.get(hit.canon, -1))
+
+
+func _classify(hit: Dictionary) -> String:
+	var canon: String = hit.canon
+	var s: float = hit.s
+	var front: bool = hit.front
+	match canon:
+		"Head":
+			if s > 0.72:
+				return "headpat"
+			if not front:
+				return "hair"
+			var lateral := absf(_holder.to_local(hit.position).x - _holder.to_local(hit.q).x)
+			return "cheek" if lateral > float(hit.r) * 0.5 else "face"
+		"Neck":
+			return "neck"
+		"LeftShoulder", "RightShoulder":
+			return "shoulder"
+		"UpperChest", "Chest":
+			return "chest" if front else "back"
+		"Spine":
+			return "belly" if front else "back"
+		"Hips":
+			return "waist"
+		"LeftUpperArm", "RightUpperArm":
+			return "arm"
+		"LeftForeArm", "RightForeArm":
+			return "forearm"
+		"LeftHand", "RightHand":
+			return "hand"
+		"LeftUpperLeg", "RightUpperLeg":
+			return "thigh"
+		"LeftLowerLeg", "RightLowerLeg":
+			return "shin"
+		"LeftFoot", "RightFoot":
+			return "foot"
+	return "body"
 
 
 ## swipe: screen-space drag delta (px). Returns the hit info or {}.
 func poke_screen(cam: Camera3D, screen_pos: Vector2, swipe: Vector2, strength: float, notify: bool = true) -> Dictionary:
+	if _skel == null or _bone_map.is_empty():
+		return _poke_legacy(cam, screen_pos, swipe, strength, notify)
+	var hit := _pick(cam, screen_pos)
+	if hit.is_empty():
+		return {}
+	var react := _classify(hit)
+	var now := Time.get_ticks_msec() / 1000.0
+	if now - _last_react < 0.35:                  # a swipe / double tap must not stack reactions
+		return {"region": _region_label(react, hit), "bone": hit.canon, "position": hit.position}
+	_last_react = now
+	var local := _holder.to_local(hit.position)
+	var side := 1.0 if local.x >= 0.0 else -1.0
+	if str(hit.canon).begins_with("Left"):
+		side = 1.0
+	elif str(hit.canon).begins_with("Right"):
+		side = -1.0
+	var emo := _trigger_reaction(react, side, strength, hit)
+	var region := _region_label(react, hit)
+	if bool(api.cfg.get("haptics", true)):
+		Input.vibrate_handheld(int(16 + clampf(strength, 0.5, 2.0) * 14.0))
+	if notify:
+		touched.emit(region, strength, hit.position, emo)
+	return {"region": region, "bone": hit.canon, "position": hit.position, "reaction": react}
+
+
+func _region_label(react: String, hit: Dictionary) -> String:
+	var canon: String = hit.canon
+	var sd := ""
+	if canon.begins_with("Left"):
+		sd = "left "
+	elif canon.begins_with("Right"):
+		sd = "right "
+	match react:
+		"headpat":
+			return "the top of her head (a headpat)"
+		"hair":
+			return "her hair"
+		"cheek":
+			return "her cheek"
+		"face":
+			return "her face"
+		"neck":
+			return "her neck"
+		"shoulder":
+			return sd + "shoulder"
+		"arm":
+			return sd + "upper arm"
+		"forearm":
+			return sd + "forearm"
+		"hand":
+			return sd + "hand"
+		"chest":
+			return "her chest"
+		"belly":
+			return "her stomach"
+		"back":
+			return "her back"
+		"waist":
+			return "her waist"
+		"thigh":
+			return sd + "thigh"
+		"shin":
+			return sd + "shin"
+		"foot":
+			return sd + "foot"
+	return "her body"
+
+
+## Different touch -> different, bounded humanoid reaction. Returns the emotion it shows.
+func _trigger_reaction(react: String, side: float, strength: float, hit: Dictionary) -> String:
+	var s := clampf(strength, 0.7, 1.4)
+	var left := side > 0.0
+	var A := "al" if left else "ar"      # arm swing (this side)
+	var F := "fl" if left else "fr"      # forearm bend
+	var S := "shl" if left else "shr"    # shoulder raise
+	var L := "ll" if left else "lr"      # leg lift
+	var K := "kl" if left else "kr"      # knee bend
+	var t := {}
+	var emo := "surprised"
+	var blink := 0.0
+	var hold := 0.45
+	var shake := 0.0
+	var hair_kick := 0.0
+	match react:
+		"headpat":
+			t = {"hp": 0.15, "hr": 0.05 * side, "shl": -0.04, "shr": -0.04, "cp": 0.03, "hip": 0.02 * side}
+			emo = "shy"
+			blink = 0.95
+			hold = 1.3
+			hair_kick = 0.25
+		"hair":
+			t = {"hy": side * 0.38, "hr": side * 0.08, "hp": 0.03}
+			emo = "shy"
+			hair_kick = 0.8
+		"cheek":
+			t = {"hy": -side * 0.24, "hr": side * 0.18, "hp": 0.06, A: 0.35 * s, F: 1.25}
+			emo = "shy"
+			blink = 0.5
+			hold = 0.8
+		"face":
+			t = {"hp": -0.1, "hy": -side * 0.12, "cp": -0.04}
+			blink = 0.85
+		"neck":
+			t = {"shl": 0.28, "shr": 0.28, "hr": side * 0.24, "hy": -side * 0.1}
+			emo = "happy"
+			blink = 0.6
+			shake = 0.7
+			hold = 0.7
+		"shoulder":
+			t = {"hy": side * 0.45, "hp": 0.04, S: 0.14, "sr": -side * 0.05}
+		"arm":
+			t = {A: 0.18 * s, F: 0.55 * s, "hy": side * 0.3, S: 0.06}
+		"forearm":
+			t = {F: 0.95 * s, A: 0.1, "hy": side * 0.25, "hp": 0.05}
+		"hand":
+			t = {A: 0.55, F: 1.05, "hy": side * 0.2, "hr": side * 0.06}
+			emo = "happy"
+			hold = 0.8
+		"chest":
+			t = {"cp": -0.08 * s, "fl": 0.95, "fr": 0.95, "al": 0.3, "ar": 0.3, "shl": 0.12, "shr": 0.12, "hp": -0.04}
+		"back":
+			t = {"hy": side * 0.55, "sr": side * 0.1, "cp": 0.06, "shl": 0.1, "shr": 0.1}
+			hold = 0.6
+		"belly":
+			t = {"cp": 0.2, "shl": 0.1, "shr": 0.1, "fl": 0.55, "fr": 0.55, "hp": 0.08}
+			emo = "happy"
+			shake = 0.9
+			hold = 0.7
+			blink = 0.4
+		"waist":
+			t = {"hip": -side * 0.14, "sr": side * 0.08, "hy": side * 0.25, "cp": 0.02}
+			emo = "shy"
+		"thigh":
+			t = {"hip": side * 0.1, L: 0.35, "hp": 0.18, "hy": side * 0.2}
+			emo = "shy"
+		"shin":
+			t = {K: 0.7, L: 0.2, "hp": 0.2, "hip": side * 0.06}
+		"foot":
+			t = {K: 1.0, L: 0.45, "hp": 0.2, "al": 0.12, "ar": 0.12, "hip": side * 0.08}
+			emo = "happy"
+			shake = 0.5
+			blink = 0.3
+		_:
+			t = {"cp": -0.05 * s, "shl": 0.08, "shr": 0.08}
+	_fl_tgt = t
+	_fl_hold = hold
+	_react_blink_tgt = blink
+	_react_t = hold + 0.5
+	_shake_t = shake
+	_look_hold = maxf(_look_hold, 1.6)
+	if hair_kick > 0.0 and springs != null:
+		var dir := (_holder.global_transform.basis.orthonormalized() * Vector3(side, 0.15, -0.6)).normalized()
+		springs.kick(dir, hair_kick, "hair")
+	return emo
+
+
+func _poke_legacy(cam: Camera3D, screen_pos: Vector2, swipe: Vector2, strength: float, notify: bool) -> Dictionary:
 	var hit := _ray(cam, screen_pos)
 	if hit.is_empty():
 		return {}
@@ -860,51 +1147,15 @@ func poke_screen(cam: Camera3D, screen_pos: Vector2, swipe: Vector2, strength: f
 	if swipe.length() > 1.0:
 		var cb := cam.global_transform.basis
 		dir = (cb.x * swipe.x - cb.y * swipe.y).normalized()
-	var canon := "Spine"
-	var collider: Object = hit.collider
-	if collider is PhysicalBone3D and collider.has_meta("canon"):
-		canon = str(collider.get_meta("canon"))
 	var pos: Vector3 = hit.position
-	var region := _region_name(canon, pos, hit.get("normal", Vector3.BACK), collider)
+	var region := _region_name("Spine", pos, hit.get("normal", Vector3.BACK), hit.collider)
 	var now := Time.get_ticks_msec() / 1000.0
-	var fresh := now - _last_react > 0.35          # a swipe / double tap must not stack reactions
-	if fresh:
+	if now - _last_react > 0.35:
 		_last_react = now
-		if ragdoll_running:
-			_apply_impulse(canon, pos, dir, strength)
-		else:
-			_trigger_reaction(canon, pos, strength)
+		_apply_impulse("Spine", pos, dir, strength)
 		if notify:
-			touched.emit(region, strength, pos)
-	return {"region": region, "bone": canon, "position": pos}
-
-
-## Humanoid reaction to a touch: a bounded flinch pose (no spring explosions).
-func _trigger_reaction(canon: String, pos: Vector3, strength: float) -> void:
-	var s := clampf(strength, 0.6, 1.5)
-	var local := _holder.to_local(pos) if _holder != null else Vector3.ZERO
-	var side := 1.0 if local.x >= 0.0 else -1.0      # +1: character's left
-	var front := local.z >= 0.0
-	var t := {}
-	match canon:
-		"Head", "Neck":
-			t = {"hp": -0.14 * s, "hy": -side * 0.2 * s, "hr": side * 0.1 * s, "cp": -0.03 * s, "shl": 0.08 * s, "shr": 0.08 * s}
-		"Spine", "Chest", "UpperChest":
-			if front:
-				t = {"cp": -0.09 * s, "hp": -0.05 * s, "shl": 0.1 * s, "shr": 0.1 * s, "fl": 0.3 * s, "fr": 0.3 * s,
-					"al": 0.08 * s, "ar": 0.08 * s, "hip": -side * 0.03 * s}
-			else:
-				t = {"cp": 0.07 * s, "hp": 0.04 * s, "shl": 0.12 * s, "shr": 0.12 * s, "hip": side * 0.03 * s}
-		"LeftUpperArm", "LeftForeArm":
-			t = {"al": -0.12 * s, "fl": 0.7 * s, "shl": 0.15 * s, "sr": -0.04 * s, "hy": 0.12 * s}
-		"RightUpperArm", "RightForeArm":
-			t = {"ar": -0.12 * s, "fr": 0.7 * s, "shr": 0.15 * s, "sr": 0.04 * s, "hy": -0.12 * s}
-		_:
-			t = {"cp": -0.05 * s, "shl": 0.08 * s, "shr": 0.08 * s}
-	_fl_tgt = t
-	_fl_hold = 0.4
-	# she looks at the finger that touched her
-	_look_hold = maxf(_look_hold, 1.6)
+			touched.emit(region, strength, pos, "surprised")
+	return {"region": region, "bone": "Spine", "position": pos}
 
 
 func _update_flinch(delta: float) -> void:
@@ -913,11 +1164,17 @@ func _update_flinch(delta: float) -> void:
 	else:
 		for k in _fl_tgt.keys():
 			_fl_tgt[k] = float(_fl_tgt[k]) * exp(-delta * 6.0)
-	for k in ["hp", "hy", "hr", "cp", "sr", "shl", "shr", "al", "ar", "fl", "fr", "hip"]:
+	for k in ["hp", "hy", "hr", "cp", "sr", "shl", "shr", "al", "ar", "fl", "fr", "hip", "ll", "lr", "kl", "kr"]:
 		var tg := float(_fl_tgt.get(k, 0.0))
 		var cur := float(_fl.get(k, 0.0))
 		var rate := 16.0 if absf(tg) > absf(cur) else 6.0
 		_fl[k] = lerpf(cur, tg, 1.0 - exp(-delta * rate))
+	if _react_t > 0.0:
+		_react_t -= delta
+		_react_blink = lerpf(_react_blink, _react_blink_tgt, 1.0 - exp(-delta * 18.0))
+	else:
+		_react_blink = lerpf(_react_blink, 0.0, 1.0 - exp(-delta * 8.0))
+	_shake_t = maxf(0.0, _shake_t - delta)
 
 
 func _n(seed_v: float, speed: float = 1.0) -> float:
@@ -1077,7 +1334,7 @@ func _update_face(delta: float) -> void:
 	var half := 0.0
 	if e == "shy" or e == "happy":
 		half = 0.18
-	var b := maxf(blink, half)
+	var b := maxf(maxf(blink, half), _react_blink)
 	_blink_value = b
 	models.set_morph("eyeBlinkLeft", b)
 	models.set_morph("eyeBlinkRight", b)
@@ -1162,7 +1419,7 @@ func _compose_offsets() -> void:
 	var n2 := _n(2.0, 0.7) * nm
 	var n3 := _n(3.0, 0.9) * nm
 	var talk := models.mouth_open() * 0.04
-	_rot_add("Hips", _sec_p("Hips").x, pose_hip_yaw + _sec_p("Hips").y + 0.012 * n2, pose_hip_roll + _sec_p("Hips").z + 0.012 * n1 + float(fl.get("hip", 0.0)))
+	_rot_add("Hips", _sec_p("Hips").x, pose_hip_yaw + _sec_p("Hips").y + 0.012 * n2, pose_hip_roll + _sec_p("Hips").z + 0.012 * n1 + float(fl.get("hip", 0.0)) + sin(_t * 38.0) * 0.035 * clampf(_shake_t / 0.7, 0.0, 1.0))
 	var cp := pose_chest_pitch + float(fl.get("cp", 0.0))
 	var sroll := pose_spine_roll + float(fl.get("sr", 0.0))
 	_rot_add("Spine", 0.4 * cp + chest_b * 0.4 + 0.008 * n2 + _sec_p("Spine").x, _sec_p("Spine").y, sroll * 0.5 + _sec_p("Spine").z - pose_hip_roll * 0.6 + 0.01 * n3)
@@ -1188,6 +1445,11 @@ func _compose_offsets() -> void:
 	_rot_add("RightUpperArm", -(pose_arm_swing_r + float(fl.get("ar", 0.0)) + 0.025 * n3) + _sec_p("RightUpperArm").x, 0.0, _sec_p("RightUpperArm").z - rs * shr_t * 0.9)
 	_rot_add("LeftForeArm", -(pose_forearm_l + float(fl.get("fl", 0.0)) + 0.03 * n1), 0.0, 0.0)
 	_rot_add("RightForeArm", -(pose_forearm_r + float(fl.get("fr", 0.0)) + 0.03 * n2), 0.0, 0.0)
+	# legs (reactions to touches on thighs / shins / feet)
+	_rot_add("LeftUpperLeg", -float(fl.get("ll", 0.0)), 0.0, 0.0)
+	_rot_add("RightUpperLeg", -float(fl.get("lr", 0.0)), 0.0, 0.0)
+	_rot_add("LeftLowerLeg", float(fl.get("kl", 0.0)), 0.0, 0.0)
+	_rot_add("RightLowerLeg", float(fl.get("kr", 0.0)), 0.0, 0.0)
 	# manual pose from the editor (works for every bone that exists on the rig)
 	for mi in _manual.keys():
 		var mv: Vector3 = _manual[mi]
