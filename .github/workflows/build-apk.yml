@@ -3,6 +3,8 @@ on:
   push:
     branches: [ccr-21712b1f-qf8k8o, main, master]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -51,3 +53,11 @@ jobs:
         with:
           name: Myraa-apk
           path: build/Myraa.apk
+      - name: Publish APK as a GitHub Release (direct download link)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: Myraa APK build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          files: build/Myraa.apk
+          make_latest: true
