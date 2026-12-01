@@ -245,6 +245,8 @@ var _sim: PhysicalBoneSimulator3D
 var _pbs: Array = []
 var _proxy: StaticBody3D
 var springs := SpringBones.new()
+var spring_interval := 0.0          # 0 = every frame; quality manager raises it on weak phones
+var _spring_acc := 0.0
 var _ragdoll_cooldown := 0.0
 
 var _sec: Dictionary = {}             # canonical -> {"p": Vector3, "v": Vector3}
@@ -564,7 +566,8 @@ func attach_model(info: Dictionary) -> void:
 	_prepare_axes()
 	_compute_arm_bases()
 	_find_eye_bones()
-	_build_ragdoll()
+	if bool(api.cfg.get("ragdoll", false)):
+		_build_ragdoll()               # physics bodies only when the (experimental) ragdoll is on
 	springs.setup(_skel)
 
 
@@ -740,6 +743,10 @@ func _start_ragdoll_deferred() -> void:
 
 
 func set_ragdoll_enabled(on: bool) -> void:
+	Engine.physics_ticks_per_second = 60 if on else 30
+	if on and _sim == null and _skel != null and not _bone_map.is_empty():
+		_build_ragdoll()
+		return
 	if _sim == null or _pbs.is_empty():
 		ragdoll_running = false
 		return
@@ -1292,7 +1299,10 @@ func _process(delta: float) -> void:
 	_apply_eye_blink()
 	springs.enabled = bool(api.cfg.get("springs", true))
 	springs.strength = float(api.cfg.get("spring_strength", 1.0))
-	springs.step(delta)
+	_spring_acc += delta
+	if _spring_acc >= spring_interval:
+		springs.step(_spring_acc)
+		_spring_acc = 0.0
 
 
 func _update_proxy(delta: float) -> void:

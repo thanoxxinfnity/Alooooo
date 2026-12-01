@@ -102,6 +102,9 @@ var _rig_label: Label
 var _cal_sliders: Array = []
 var _flip_chk: CheckButton
 var _springs_chk: CheckButton
+var _opt_quality: OptionButton
+var _fps_label: Label
+var _fps_t := 0.0
 var _hap_chk: CheckButton
 var _sl_spring: HSlider
 var _sl_yaw: HSlider
@@ -186,6 +189,9 @@ func setup(p_api: APIClient, p_models: ModelManager, p_tts: TTSAndLipSync, p_bra
 	_flip_chk.button_pressed = bool(api.cfg.get("flip_facing", false))
 	_springs_chk.button_pressed = bool(api.cfg.get("springs", true))
 	_hap_chk.button_pressed = bool(api.cfg.get("haptics", true))
+	_syncing = true
+	_opt_quality.select(["auto", "high", "medium", "low"].find(str(api.cfg.get("quality", "auto"))))
+	_syncing = false
 	_sl_spring.value = float(api.cfg.get("spring_strength", 1.0))
 	_ragdoll_chk.button_pressed = bool(api.cfg.get("ragdoll", false))
 	_refresh_state()
@@ -293,8 +299,19 @@ func _lbl(text: String, color: Color = C_TEXT, size: int = 0) -> Label:
 	return l
 
 
+func _press_fx(b: Button) -> void:
+	b.resized.connect(func() -> void: b.pivot_offset = b.size * 0.5)
+	b.button_down.connect(func() -> void:
+		var tw := b.create_tween()
+		tw.tween_property(b, "scale", Vector2(0.955, 0.955), 0.07).set_trans(Tween.TRANS_SINE))
+	b.button_up.connect(func() -> void:
+		var tw2 := b.create_tween()
+		tw2.tween_property(b, "scale", Vector2.ONE, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT))
+
+
 func _btn(text: String, cb: Callable, min_h: int = 76, primary: bool = false) -> Button:
 	var b := Button.new()
+	_press_fx(b)
 	b.text = text
 	b.custom_minimum_size = Vector2(0, min_h)
 	if primary:
@@ -515,6 +532,15 @@ func _apply_safe_area() -> void:
 func _process(_d: float) -> void:
 	if _layout == null:
 		return
+	if _thinking and _subtitle != null:
+		_dots_t += _d
+		_subtitle.text = "Thinking" + ".".repeat(1 + int(_dots_t * 3.0) % 3)
+	_fps_t += _d
+	if _fps_t > 1.0 and _fps_label != null and _set_drawer != null and _set_drawer.visible:
+		_fps_t = 0.0
+		var m := get_tree().current_scene
+		if m != null and "fps_avg" in m:
+			_fps_label.text = "Now: %d fps  |  quality: %s" % [int(m.fps_avg), str(m.quality_level)]
 	var pad := 0
 	if _input != null and _input.has_focus():
 		var win_h := DisplayServer.window_get_size().y
@@ -542,6 +568,15 @@ func _set_status(t: String) -> void:
 
 func _on_thinking(t: bool) -> void:
 	_thinking = t
+	if t:
+		if _type_tw != null and _type_tw.is_valid():
+			_type_tw.kill()
+		_subtitle.visible_characters = -1
+		_subtitle_panel.add_theme_stylebox_override("panel", _style(C_PANEL, 24, C_BORDER, 1))
+		_subtitle_panel.modulate.a = 1.0
+		_subtitle_panel.visible = true
+		_subtitle.text = "Thinking."
+		_bubble_err = false
 	_refresh_state()
 
 
@@ -570,11 +605,25 @@ func _on_brain_status(t: String) -> void:
 		toast(t, 6.0)
 
 
+var _type_tw: Tween
+var _dots_t := 0.0
+
+
 func _show_bubble(text: String, is_err: bool) -> void:
+	if _type_tw != null and _type_tw.is_valid():
+		_type_tw.kill()
 	_subtitle.text = text
 	_subtitle_panel.visible = true
-	_subtitle_panel.modulate.a = 1.0
 	_bubble_err = is_err
+	if not is_err and text.length() > 8:
+		_subtitle.visible_characters = 0
+		_subtitle_panel.modulate.a = 0.0
+		_type_tw = create_tween()
+		_type_tw.tween_property(_subtitle_panel, "modulate:a", 1.0, 0.15)
+		_type_tw.parallel().tween_property(_subtitle, "visible_characters", text.length(), clampf(text.length() * 0.016, 0.25, 2.4))
+	else:
+		_subtitle.visible_characters = -1
+		_subtitle_panel.modulate.a = 1.0
 	if is_err:
 		_subtitle_panel.add_theme_stylebox_override("panel", _style(Color(0.22, 0.08, 0.1, 0.98), 24, C_ERR, 1))
 	else:
@@ -738,20 +787,49 @@ func _make_drawer(title: String, on_close: Callable) -> Array:
 
 func _show_drawer(d: Control) -> void:
 	for other in [_hist_drawer, _set_drawer, _char_drawer]:
-		if other != d:
-			other.visible = false
+		if other != d and other.visible:
+			_hide_drawer(other, true)
+	d.set_meta("closing", false)
+	var base_top: float = d.get_meta("base_top", d.offset_top)
+	var base_bottom: float = d.get_meta("base_bottom", d.offset_bottom)
+	d.set_meta("base_top", base_top)
+	d.set_meta("base_bottom", base_bottom)
 	d.visible = true
 	d.modulate.a = 0.0
-	var tw := create_tween()
-	tw.tween_property(d, "modulate:a", 1.0, 0.18)
+	d.offset_top = base_top + 150.0
+	d.offset_bottom = base_bottom + 150.0
+	var tw := create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_property(d, "modulate:a", 1.0, 0.22)
+	tw.tween_property(d, "offset_top", base_top, 0.3)
+	tw.tween_property(d, "offset_bottom", base_bottom, 0.3)
+
+
+func _hide_drawer(d: Control, instant: bool = false) -> void:
+	if not d.visible:
+		return
+	if instant:
+		d.visible = false
+		return
+	d.set_meta("closing", true)
+	var base_top: float = d.get_meta("base_top", d.offset_top)
+	var base_bottom: float = d.get_meta("base_bottom", d.offset_bottom)
+	var tw := create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	tw.tween_property(d, "modulate:a", 0.0, 0.18)
+	tw.tween_property(d, "offset_top", base_top + 150.0, 0.2)
+	tw.tween_property(d, "offset_bottom", base_bottom + 150.0, 0.2)
+	tw.chain().tween_callback(func() -> void:
+		if d.get_meta("closing", false):
+			d.visible = false
+			d.offset_top = base_top
+			d.offset_bottom = base_bottom)
 
 
 func close_drawers() -> void:
 	if _recording_or_drawer_open():
 		_save_api_fields()
-		_hist_drawer.visible = false
-		_set_drawer.visible = false
-		_char_drawer.visible = false
+		_hide_drawer(_hist_drawer)
+		_hide_drawer(_set_drawer)
+		_hide_drawer(_char_drawer)
 		if pose_mode:
 			close_pose()
 		_input.release_focus()
@@ -874,6 +952,11 @@ func open_pose() -> void:
 	_quick.visible = false
 	pose_mode = true
 	_pose_sheet.visible = true
+	_pose_sheet.offset_top = 420.0
+	_pose_sheet.modulate.a = 0.0
+	var ptw := create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	ptw.tween_property(_pose_sheet, "offset_top", 0.0, 0.32)
+	ptw.tween_property(_pose_sheet, "modulate:a", 1.0, 0.2)
 	avatar.set_edit_mode(_pose_freeze.button_pressed)
 	_refresh_pose_parts()
 	pose_mode_changed.emit(true)
@@ -974,7 +1057,7 @@ func _refresh_saved_poses() -> void:
 # ===================================================== characters picker ====
 
 func _build_characters_drawer() -> void:
-	var made := _make_drawer("Characters", func() -> void: _char_drawer.visible = false)
+	var made := _make_drawer("Characters", func() -> void: _hide_drawer(_char_drawer))
 	_char_drawer = made[0]
 	var v: VBoxContainer = made[1]
 	var chips := _hb()
@@ -1000,7 +1083,7 @@ func _build_characters_drawer() -> void:
 	_char_list = _vb()
 	sc.add_child(_char_list)
 	v.add_child(_btn("Import a model (.glb / .vrm)", func() -> void:
-		_char_drawer.visible = false
+		_hide_drawer(_char_drawer)
 		open_settings(2), 76))
 
 
@@ -1049,7 +1132,7 @@ func _make_char_card(slot: Dictionary, selected: bool) -> Control:
 	var b := _btn("Selected" if selected else "Use", func() -> void:
 		if not selected:
 			models.equip(sid)
-			_char_drawer.visible = false, 68, not selected)
+			_hide_drawer(_char_drawer), 68, not selected)
 	b.disabled = selected
 	vb.add_child(b)
 	return pc
@@ -1058,7 +1141,7 @@ func _make_char_card(slot: Dictionary, selected: bool) -> Control:
 # ======================================================= history / memory ====
 
 func _build_history_drawer() -> void:
-	var made := _make_drawer("Chat & Memory", func() -> void: _hist_drawer.visible = false)
+	var made := _make_drawer("Chat & Memory", func() -> void: _hide_drawer(_hist_drawer))
 	_hist_drawer = made[0]
 	var v: VBoxContainer = made[1]
 	_hist_tabs = TabContainer.new()
@@ -1236,7 +1319,7 @@ func _tab_page(tabs: TabContainer, title: String) -> VBoxContainer:
 func _build_settings_drawer() -> void:
 	var made := _make_drawer("Settings", func() -> void:
 		_save_api_fields()
-		_set_drawer.visible = false)
+		_hide_drawer(_set_drawer))
 	_set_drawer = made[0]
 	var v: VBoxContainer = made[1]
 	_set_tabs = TabContainer.new()
@@ -1477,6 +1560,23 @@ func _build_avatar_tab(v: VBoxContainer) -> void:
 	r.add_child(_btn("Scan Downloads", _on_scan_downloads, 84))
 	_dl_box = _vb()
 	v.add_child(_dl_box)
+	v = _section(page, "Performance")
+	v.add_child(_lbl("Auto lowers quality by itself if your phone cannot keep 50 fps.", C_DIM, 24))
+	_opt_quality = OptionButton.new()
+	_opt_quality.custom_minimum_size.y = 72
+	for q in ["Auto", "High", "Medium", "Low (4 GB phones)"]:
+		_opt_quality.add_item(q)
+	_opt_quality.item_selected.connect(func(i: int) -> void:
+		if _syncing:
+			return
+		var key: String = ["auto", "high", "medium", "low"][i]
+		api.set_value("quality", key)
+		var m := get_tree().current_scene
+		if m != null and m.has_method("apply_quality"):
+			m.apply_quality(key))
+	v.add_child(_opt_quality)
+	_fps_label = _lbl("", C_DIM, 24)
+	v.add_child(_fps_label)
 	v = _section(page, "Display & physics")
 	_flip_chk = CheckButton.new()
 	_flip_chk.text = "Flip facing (model looks away)"

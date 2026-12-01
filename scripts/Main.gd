@@ -40,7 +40,7 @@ var _swipe_notified := false
 
 func _ready() -> void:
 	Engine.max_fps = 60
-	Engine.physics_ticks_per_second = 60
+	Engine.physics_ticks_per_second = 30
 	get_tree().set_quit_on_go_back(false)
 	if OS.get_name() == "Android":
 		OS.request_permissions()
@@ -61,6 +61,7 @@ func _ready() -> void:
 	ui.pose_mode_changed.connect(_on_pose_mode)
 	brain.emotion_changed.connect(avatar.set_emotion)
 
+	apply_quality(str(api.cfg.get("quality", "auto")))
 	_apply_camera(1.0)
 	await get_tree().process_frame
 	await models.equip_best_available()
@@ -215,6 +216,7 @@ func _end_press(pos: Vector2) -> void:
 
 func _process(delta: float) -> void:
 	_apply_camera(clampf(delta * 9.0, 0.0, 1.0))
+	_monitor_fps(delta)
 
 
 func _apply_camera(w: float) -> void:
@@ -254,3 +256,61 @@ func _maybe_capture_thumb(id: String) -> void:
 		DirAccess.make_dir_recursive_absolute("user://thumbs")
 		thumb.save_png("user://thumbs/%s.png" % models.thumb_key(slot))
 		models.slots_changed.emit()
+
+
+# ============================================================== quality ====
+## "auto" starts at medium and only ever steps DOWN when the phone cannot hold ~50 fps.
+var quality_level := "medium"
+var fps_avg := 60.0
+var _fps_t := 0.0
+var _fps_n := 0
+var _fps_sum := 0.0
+var _low_since := 0.0
+
+
+func apply_quality(setting: String) -> void:
+	var level := setting
+	if setting == "auto":
+		level = quality_level if quality_level != "" else "medium"
+	quality_level = level
+	var vp := get_viewport()
+	match level:
+		"high":
+			vp.msaa_3d = Viewport.MSAA_2X
+			vp.scaling_3d_scale = 1.0
+			vp.mesh_lod_threshold = 1.0
+			key_light.shadow_enabled = true
+			RenderingServer.directional_shadow_atlas_set_size(2048, true)
+			avatar.spring_interval = 0.0
+		"low":
+			vp.msaa_3d = Viewport.MSAA_DISABLED
+			vp.scaling_3d_scale = 0.75
+			vp.mesh_lod_threshold = 3.0
+			key_light.shadow_enabled = false
+			avatar.spring_interval = 1.0 / 20.0
+		_:
+			vp.msaa_3d = Viewport.MSAA_DISABLED
+			vp.scaling_3d_scale = 1.0
+			vp.mesh_lod_threshold = 2.0
+			key_light.shadow_enabled = true
+			RenderingServer.directional_shadow_atlas_set_size(1024, true)
+			avatar.spring_interval = 1.0 / 30.0
+
+
+func _monitor_fps(delta: float) -> void:
+	_fps_t += delta
+	_fps_n += 1
+	_fps_sum += delta
+	if _fps_t >= 1.0:
+		fps_avg = float(_fps_n) / maxf(_fps_sum, 0.001)
+		_fps_t = 0.0
+		_fps_n = 0
+		_fps_sum = 0.0
+		if str(api.cfg.get("quality", "auto")) == "auto" and fps_avg < 48.0:
+			_low_since += 1.0
+			if _low_since >= 4.0 and quality_level != "low":
+				_low_since = 0.0
+				quality_level = "low" if quality_level == "medium" else "low"
+				apply_quality("auto")
+		else:
+			_low_since = 0.0

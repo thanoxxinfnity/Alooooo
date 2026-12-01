@@ -181,6 +181,10 @@ func submit_text(text: String, source: String = "typed") -> void:
 	if tts.is_speaking():
 		interrupt_speech("user spoke over me" if source == "voice" else "user sent a message")
 	_add_entry("user", t, "", {"source": source})
+	var outfit_note := _local_outfit(t)
+	if outfit_note != "":
+		_add_entry("event", outfit_note + " (done by the app, instantly)")
+		status.emit("")
 	await _ask("")
 
 
@@ -200,6 +204,52 @@ func local_touch_emotion(region: String, strength: float) -> String:
 	if region.contains("chest") or region.contains("stomach") or region.contains("back") or region.contains("neck"):
 		return "surprised" if n <= 1 else "angry"
 	return "surprised"
+
+
+const OUT_WORDS := ["hata", "hatao", "hatado", "hata do", "utaar", "utar", "nikaal", "nikal", "remove", "take off", "takeoff", "off kar", "off karo", "hide"]
+const ON_WORDS := ["pehen", "pehno", "pahen", "pahno", "lagao", "laga ", "wear", "put on", "wapas", "on kar", "on karo", "show"]
+const OUTFIT_SYN := {"joota": "shoe", "jute": "shoe", "juta": "shoe", "sandal": "shoe", "moze": "sock", "moja": "sock", "topi": "hat",
+	"chashma": "glass", "glasses": "glass", "dastane": "glove", "dupatta": "scarf", "muffler": "scarf", "kot": "coat", "hoodie": "hood"}
+
+
+## "jacket hata do" / "shoes pehen lo": applies instantly (also offline) and tells the model.
+func _local_outfit(text: String) -> String:
+	if models == null:
+		return ""
+	var t := " " + text.to_lower() + " "
+	var remove := false
+	var wear := false
+	for w in OUT_WORDS:
+		if t.contains(w):
+			remove = true
+	for w in ON_WORDS:
+		if t.contains(w):
+			wear = true
+	if remove == wear:
+		return ""
+	var wanted := PackedStringArray()
+	for syn in OUTFIT_SYN.keys():
+		if t.contains(syn):
+			wanted.append(OUTFIT_SYN[syn])
+	for label in models.llm_outfit_names():
+		for token in str(label).split(" ", false):
+			if token.length() >= 3 and t.contains(token):
+				wanted.append(token)
+		if t.contains(str(label)):
+			wanted.append(str(label))
+	if wanted.is_empty():
+		return ""
+	var done := PackedStringArray()
+	var seen := {}
+	for key in wanted:
+		if seen.has(key):
+			continue
+		seen[key] = true
+		if models.llm_outfit("%s|%s" % [key, "off" if remove else "on"]):
+			done.append(key)
+	if done.is_empty():
+		return ""
+	return "I %s my %s." % ["took off" if remove else "put on", ", ".join(done)]
 
 
 func on_touch(region: String, strength: float, emotion_hint: String = "") -> void:

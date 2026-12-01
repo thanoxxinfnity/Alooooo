@@ -34,6 +34,7 @@ const DEFAULTS := {
 	"ragdoll": false,
 	"springs": true,
 	"haptics": true,
+	"quality": "auto",
 	"spring_strength": 1.0,
 	"cfg_version": 3,
 }

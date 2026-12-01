@@ -377,6 +377,34 @@ func _auto_orient(holder: Node3D) -> void:
 		return
 
 
+## Runtime-loaded models carry uncompressed textures; shrink them on weaker phones.
+func _downscale_textures(root: Node, max_px: int) -> void:
+	var meshes: Array = []
+	_find_nodes(root, "MeshInstance3D", meshes)
+	var done := {}
+	for mi in meshes:
+		var m: MeshInstance3D = mi
+		if m.mesh == null:
+			continue
+		for si in m.mesh.get_surface_count():
+			var mat := m.get_active_material(si)
+			if not (mat is BaseMaterial3D) or done.has(mat):
+				continue
+			done[mat] = true
+			var b: BaseMaterial3D = mat
+			for prop in ["albedo_texture", "normal_texture", "orm_texture", "emission_texture"]:
+				var tex: Texture2D = b.get(prop)
+				if tex == null or tex.get_width() <= max_px:
+					continue
+				var img := tex.get_image()
+				if img == null or img.is_empty() or img.is_compressed():
+					continue
+				var f := float(max_px) / float(maxi(img.get_width(), img.get_height()))
+				img.resize(maxi(1, int(img.get_width() * f)), maxi(1, int(img.get_height() * f)), Image.INTERPOLATE_BILINEAR)
+				img.generate_mipmaps()
+				b.set(prop, ImageTexture.create_from_image(img))
+
+
 func _list_images(dir_path: String) -> Array:
 	var out: Array = []
 	var d := DirAccess.open(dir_path)
@@ -446,6 +474,8 @@ func _install(root: Node3D, slot: Dictionary) -> void:
 	if str(slot.path).to_lower().ends_with(".fbx"):
 		_rescue_textures(root, str(slot.path))
 	_strip_foreign_nodes(root)
+	if not str(slot.path).begins_with("res://") and str(api.cfg.get("quality", "auto")) != "high":
+		_downscale_textures(root, 1024 if str(api.cfg.get("quality", "auto")) != "low" else 512)
 	_sanitize_materials(root)
 	_auto_orient(holder)
 	holder.rotation.y += deg_to_rad(yaw_fix_for(str(slot.id)))
@@ -1009,6 +1039,10 @@ func _pretty_part(mesh_name: String, mat_name: String) -> String:
 			continue
 		keep.append(b)
 	var out := " ".join(keep).strip_edges()
+	for junk in ["Instance", "instance", "Mat", "mat"]:
+		if out.length() > 5:
+			out = out.replace(junk, "")
+	out = out.strip_edges().rstrip("0123456789. ")
 	return out if out != "" else n
 
 
