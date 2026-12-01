@@ -7,6 +7,7 @@ extends Node
 ##  - hybrid active ragdoll: PhysicalBone3D bodies PD-driven toward the pose
 ##  - screen poke / push raycasts that apply physical impulses
 
+signal affection(kind: String)
 signal touched(region: String, strength: float, world_pos: Vector3, emotion: String)
 
 const RAGDOLL_BONES := ["Spine", "Chest", "UpperChest", "Neck", "Head", "LeftUpperArm", "RightUpperArm", "LeftForeArm", "RightForeArm"]
@@ -161,6 +162,24 @@ const ANIMS := {
 		"pose_forearm_l": [[0.0, 0.15], [2.0, 0.3], [4.0, 0.15]],
 		"pose_forearm_r": [[0.0, 0.3], [2.0, 0.15], [4.0, 0.3]],
 	}},
+	"Hug": {"len": 2.6, "tracks": {
+		"pose_arm_swing_l": [[0.0, 0.1], [0.7, 1.25], [1.8, 1.25], [2.6, 0.1]],
+		"pose_arm_swing_r": [[0.0, 0.1], [0.7, 1.25], [1.8, 1.25], [2.6, 0.1]],
+		"pose_forearm_l": [[0.0, 0.2], [0.7, 0.75], [1.8, 0.75], [2.6, 0.2]],
+		"pose_forearm_r": [[0.0, 0.2], [0.7, 0.75], [1.8, 0.75], [2.6, 0.2]],
+		"pose_chest_pitch": [[0.0, 0.0], [0.7, 0.1], [1.8, 0.1], [2.6, 0.0]],
+		"pose_head_roll": [[0.0, 0.0], [0.7, 0.1], [1.8, 0.1], [2.6, 0.0]],
+		"pose_shoulder_l": [[0.0, 0.0], [0.7, 0.06], [2.6, 0.0]],
+		"pose_shoulder_r": [[0.0, 0.0], [0.7, 0.06], [2.6, 0.0]],
+	}},
+	"Kiss": {"len": 2.6, "tracks": {
+		"pose_arm_swing_r": [[0.0, 0.2], [0.5, 1.3], [1.0, 1.3], [1.5, 1.75], [2.6, 0.2]],
+		"pose_forearm_r": [[0.0, 0.4], [0.5, 2.0], [1.0, 2.0], [1.5, 0.5], [2.6, 0.4]],
+		"pose_head_roll": [[0.0, 0.0], [0.5, 0.1], [1.5, 0.12], [2.6, 0.0]],
+		"pose_head_pitch": [[0.0, 0.0], [0.5, -0.04], [1.5, -0.08], [2.6, 0.0]],
+		"pose_chest_pitch": [[0.0, 0.0], [1.5, -0.04], [2.6, 0.0]],
+		"pose_hip_roll": [[0.0, 0.0], [1.0, 0.03], [2.6, 0.0]],
+	}},
 	"Shy": {"len": 5.0, "tracks": {
 		"pose_head_pitch": [[0.0, 0.25], [2.5, 0.3], [5.0, 0.25]],
 		"pose_head_roll": [[0.0, 0.12], [2.5, 0.07], [5.0, 0.12]],
@@ -207,7 +226,8 @@ var camera: Camera3D
 
 const GESTURES := {"wave": "Wave", "nod": "Nod", "shake": "ShakeHead", "shake_head": "ShakeHead", "no": "ShakeHead",
 	"bow": "Bow", "cheer": "Cheer", "dance": "Dance", "shrug": "Shrug",
-	"stretch": "Stretch", "look": "LookAround", "look_around": "LookAround", "sway": "Sway"}
+	"stretch": "Stretch", "look": "LookAround", "look_around": "LookAround", "sway": "Sway",
+	"hug": "Hug", "kiss": "Kiss", "blow_kiss": "Kiss", "flying_kiss": "Kiss"}
 
 var edit_mode := false                  # pose editor: animation frozen, manual bone control
 var _manual: Dictionary = {}            # bone idx -> Vector3 (bend x, turn y, tilt z) in radians
@@ -354,7 +374,7 @@ func _travel(state: String) -> void:
 
 
 func gesture_names() -> Array:
-	return ["wave", "nod", "shake", "bow", "cheer", "dance", "shrug", "stretch", "look"]
+	return ["wave", "nod", "shake", "bow", "cheer", "dance", "shrug", "stretch", "look", "hug", "kiss"]
 
 
 ## Body control: play a named gesture (loops for ~2 cycles unless seconds is given).
@@ -362,6 +382,8 @@ func play_gesture(gname: String, seconds: float = -1.0) -> bool:
 	var key: String = GESTURES.get(gname.strip_edges().to_lower().replace(" ", "_"), "")
 	if key == "" or not ANIMS.has(key):
 		return false
+	if key == "Hug" or key == "Kiss":
+		affection.emit(key.to_lower())
 	_gesture = key
 	_gesture_t = seconds if seconds > 0.0 else float(ANIMS[key].len) * (1.0 if key == "Bow" else 2.0)
 	return true

@@ -35,6 +35,11 @@ const DEFAULTS := {
 	"springs": true,
 	"haptics": true,
 	"quality": "auto",
+	"relationship": "partner",
+	"user_name": "",
+	"pet_name": "",
+	"traits": ["caring", "playful", "shy", "romantic"],
+	"greet_on_open": true,
 	"spring_strength": 1.0,
 	"cfg_version": 3,
 }

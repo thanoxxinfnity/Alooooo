@@ -102,6 +102,12 @@ var _rig_label: Label
 var _cal_sliders: Array = []
 var _flip_chk: CheckButton
 var _springs_chk: CheckButton
+var _f_uname: LineEdit
+var _f_pet: LineEdit
+var _opt_rel: OptionButton
+var _greet_chk: CheckButton
+var _trait_checks: Dictionary = {}
+var _fx: Control
 var _opt_quality: OptionButton
 var _fps_label: Label
 var _fps_t := 0.0
@@ -195,6 +201,7 @@ func setup(p_api: APIClient, p_models: ModelManager, p_tts: TTSAndLipSync, p_bra
 	_sl_spring.value = float(api.cfg.get("spring_strength", 1.0))
 	_ragdoll_chk.button_pressed = bool(api.cfg.get("ragdoll", false))
 	_refresh_state()
+	_sync_partner()
 	_update_onboarding()
 
 
@@ -370,6 +377,11 @@ func _build_hud() -> void:
 	_ignore(_root)
 	add_child(_root)
 
+	_fx = Control.new()
+	_fx.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_ignore(_fx)
+	_root.add_child(_fx)
+
 	_layout = MarginContainer.new()
 	_layout.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_ignore(_layout)
@@ -439,7 +451,7 @@ func _build_hud() -> void:
 	qv.add_child(gsc)
 	var grow := HBoxContainer.new()
 	gsc.add_child(grow)
-	for g in ["Wave", "Nod", "Bow", "Cheer", "Dance", "Shrug"]:
+	for g in ["Hug", "Kiss", "Wave", "Nod", "Bow", "Cheer", "Dance", "Shrug"]:
 		var gname: String = g
 		grow.add_child(_btn(gname, func() -> void: avatar.play_gesture(gname.to_lower()), 68))
 	grow.add_child(_btn("Turn", func() -> void: avatar.turn("spin"), 68))
@@ -1329,6 +1341,7 @@ func _build_settings_drawer() -> void:
 	_build_voice_tab(_tab_page(_set_tabs, "Voice"))
 	_build_avatar_tab(_tab_page(_set_tabs, "Character"))
 	_build_outfit_tab(_tab_page(_set_tabs, "Outfit"))
+	_build_partner_tab(_tab_page(_set_tabs, "Partner"))
 
 
 # ---- API tab -------------------------------------------------------------
@@ -1722,6 +1735,99 @@ func _do_import(path: String) -> void:
 	if id != "":
 		toast("Imported and equipped", 2.5)
 		_clear_children(_dl_box)
+
+
+# ---- Partner tab -----------------------------------------------------------
+
+func _build_partner_tab(v: VBoxContainer) -> void:
+	var page := v
+	v = _section(page, "About you")
+	v.add_child(_lbl("She will use these to talk to you personally.", C_DIM, 24))
+	_f_uname = _edit("Your name")
+	_f_uname.text_changed.connect(func(t: String) -> void:
+		if not _syncing:
+			api.set_value("user_name", t.strip_edges()))
+	v.add_child(_f_uname)
+	_f_pet = _edit("What should she call you? (jaan, baby, boss ...)")
+	_f_pet.text_changed.connect(func(t: String) -> void:
+		if not _syncing:
+			api.set_value("pet_name", t.strip_edges()))
+	v.add_child(_f_pet)
+	v = _section(page, "Relationship")
+	_opt_rel = OptionButton.new()
+	_opt_rel.custom_minimum_size.y = 72
+	_opt_rel.add_item("Partner (girlfriend / boyfriend)")
+	_opt_rel.add_item("Best friend")
+	_opt_rel.item_selected.connect(func(i: int) -> void:
+		if not _syncing:
+			api.set_value("relationship", "partner" if i == 0 else "friend"))
+	v.add_child(_opt_rel)
+	v.add_child(_lbl("Her personality", C_DIM, 24))
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_child(grid)
+	for tr in ["caring", "playful", "shy", "romantic", "teasing", "calm"]:
+		var key: String = tr
+		var cb := CheckButton.new()
+		cb.text = key.capitalize()
+		cb.add_theme_font_size_override("font_size", 24)
+		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cb.toggled.connect(func(on: bool) -> void:
+			if _syncing:
+				return
+			var cur: Array = api.cfg.get("traits", [])
+			if on and not cur.has(key):
+				cur.append(key)
+			elif not on:
+				cur.erase(key)
+			api.set_value("traits", cur))
+		grid.add_child(cb)
+		_trait_checks[key] = cb
+	_greet_chk = CheckButton.new()
+	_greet_chk.text = "She greets me first when I open the app"
+	_greet_chk.add_theme_font_size_override("font_size", 24)
+	_greet_chk.toggled.connect(func(on: bool) -> void:
+		if not _syncing:
+			api.set_value("greet_on_open", on))
+	v.add_child(_greet_chk)
+
+
+func _sync_partner() -> void:
+	if _f_uname == null or api == null:
+		return
+	_syncing = true
+	_f_uname.text = str(api.cfg.get("user_name", ""))
+	_f_pet.text = str(api.cfg.get("pet_name", ""))
+	_opt_rel.select(0 if str(api.cfg.get("relationship", "partner")) == "partner" else 1)
+	var tr: Array = api.cfg.get("traits", [])
+	for k in _trait_checks.keys():
+		(_trait_checks[k] as CheckButton).button_pressed = tr.has(k)
+	_greet_chk.button_pressed = bool(api.cfg.get("greet_on_open", true))
+	_syncing = false
+
+
+# floating hearts (affection feedback)
+func spawn_hearts(count: int = 4) -> void:
+	if _fx == null:
+		return
+	var vp := get_viewport().get_visible_rect().size
+	for i in count:
+		var h := Polygon2D.new()
+		var pts := PackedVector2Array()
+		for k in 28:
+			var t := float(k) / 28.0 * TAU
+			pts.append(Vector2(16.0 * pow(sin(t), 3.0), -(13.0 * cos(t) - 5.0 * cos(2.0 * t) - 2.0 * cos(3.0 * t) - cos(4.0 * t))) * randf_range(1.4, 2.6))
+		h.polygon = pts
+		h.color = Color(1.0, 0.36, 0.5, 0.95)
+		h.position = Vector2(vp.x * randf_range(0.3, 0.7), vp.y * randf_range(0.30, 0.45))
+		_fx.add_child(h)
+		var tw := create_tween().set_parallel(true)
+		var delay := float(i) * 0.12
+		tw.tween_property(h, "position:y", h.position.y - randf_range(220.0, 380.0), 1.7).set_delay(delay).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+		tw.tween_property(h, "position:x", h.position.x + randf_range(-70.0, 70.0), 1.7).set_delay(delay)
+		tw.tween_property(h, "modulate:a", 0.0, 1.2).set_delay(delay + 0.5)
+		tw.chain().tween_callback(h.queue_free)
 
 
 # ---- Outfit tab ----------------------------------------------------------

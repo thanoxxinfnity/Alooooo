@@ -58,6 +58,8 @@ func _ready() -> void:
 
 	models.model_equipped.connect(_on_model_equipped)
 	avatar.touched.connect(_on_avatar_touched)
+	avatar.affection.connect(func(_k: String) -> void: ui.spawn_hearts(6))
+	api.config_changed.connect(_maybe_greet)
 	ui.pose_mode_changed.connect(_on_pose_mode)
 	brain.emotion_changed.connect(avatar.set_emotion)
 
@@ -67,6 +69,8 @@ func _ready() -> void:
 	await models.equip_best_available()
 	if not api.is_configured():
 		ui.show_onboarding()
+	else:
+		_maybe_greet()
 
 
 func _setup_lights() -> void:
@@ -112,8 +116,20 @@ func _on_pose_mode(on: bool) -> void:
 		_t_dist = _pose_saved_cam.y
 
 
+var _greeted := false
+
+
+func _maybe_greet() -> void:
+	if _greeted or not api.is_configured() or models.current.is_empty():
+		return
+	_greeted = true
+	brain.greet_on_open()
+
+
 func _on_avatar_touched(region: String, strength: float, _pos: Vector3, emotion: String) -> void:
 	brain.on_touch(region, strength, emotion)
+	if (emotion == "shy" or emotion == "happy") and (region.contains("head") or region.contains("cheek") or region.contains("hand") or region.contains("hair")):
+		ui.spawn_hearts(3)
 
 
 # ================================================================= input ====

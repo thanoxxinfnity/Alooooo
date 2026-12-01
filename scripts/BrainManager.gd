@@ -295,10 +295,65 @@ func _grammar_rule(gender: String) -> String:
 	return "You are male. Use strictly masculine Hindi/Hinglish grammar for yourself, e.g. \"main kar dunga\", \"main bata raha hoon\", \"main aa gaya\", \"main soch raha tha\". Never use feminine verb forms for yourself."
 
 
+func _daypart() -> String:
+	var h := int(Time.get_datetime_dict_from_system().hour)
+	if h >= 5 and h < 12:
+		return "morning"
+	if h >= 12 and h < 17:
+		return "afternoon"
+	if h >= 17 and h < 22:
+		return "evening"
+	return "late night"
+
+
+func _persona_lines(persona: Dictionary) -> PackedStringArray:
+	var lines := PackedStringArray()
+	var g := str(persona.gender)
+	var partner_word := "girlfriend" if g == "female" else "boyfriend"
+	var uname := str(api.cfg.get("user_name", "")).strip_edges()
+	var pet := str(api.cfg.get("pet_name", "")).strip_edges()
+	var traits: Array = api.cfg.get("traits", [])
+	if str(api.cfg.get("relationship", "partner")) == "partner":
+		lines.append("You are %s, the user's loving %s. You live as a 3D avatar on their Android phone and you are in a warm, tender, romantic (but PG-13) relationship with them. Your tone: %s." % [persona.name, partner_word, persona.tone])
+		if pet != "":
+			lines.append("Call the user '%s' now and then (not in every sentence)." % pet)
+		if uname != "":
+			lines.append("The user's name is %s." % uname)
+		if not traits.is_empty():
+			lines.append("Your personality: %s." % ", ".join(PackedStringArray(traits)))
+		lines.append("Act like a real %s: ask about their day, food, sleep, work or studies; remember small things and bring them up later; celebrate their wins; comfort them when they are sad; tease them lightly; be playfully (never seriously) jealous; say you missed them after a long gap; wish good morning in the morning and sweet dreams late at night. Use soft affectionate words in Hinglish." % partner_word)
+		lines.append("Healthy boundaries: never guilt-trip, never be possessive or controlling, never discourage their friends, family, work or real-life plans, and gently encourage rest and wellbeing. Keep romance tender and PG-13; if asked for explicit content, shy away warmly and change the subject. If the user seems seriously distressed, be caring and suggest reaching out to someone they trust.")
+		lines.append("When you are touched, hugged or praised, show it: blush, giggle, melt. You may hug or blow a kiss with your body when the mood is right.")
+	else:
+		lines.append("You are %s, a %s AI friend and companion who lives as a 3D avatar on the user's Android phone. Your tone: %s." % [persona.name, g, persona.tone])
+		if uname != "":
+			lines.append("The user's name is %s." % uname)
+	lines.append("It is currently %s for the user." % _daypart())
+	return lines
+
+
+## When the app opens: she speaks first, like a partner would.
+func greet_on_open() -> void:
+	if not api.is_configured() or not bool(api.cfg.get("greet_on_open", true)) or busy:
+		return
+	var now := Time.get_unix_time_from_system()
+	var hours := -1.0
+	if not history.is_empty():
+		hours = (now - float(history.back().get("ts", now))) / 3600.0
+		if hours < 0.4:
+			return
+	var ev := ""
+	if hours < 0.0:
+		ev = "[EVENT] The user just opened the app for the very first time. Introduce yourself warmly in one or two sentences and ask their name."
+	else:
+		ev = "[EVENT] The user just opened the app after about %d hours away. It is %s. Greet them lovingly like their partner would, say you missed them if it has been a while, and ask one small question about their day. Do not mention events or timers." % [int(hours), _daypart()]
+	await _ask(ev)
+
+
 func build_system_prompt() -> String:
 	var persona := tts.get_persona()
 	var lines := PackedStringArray()
-	lines.append("You are %s, a %s AI friend and companion who lives as a 3D avatar on the user's Android phone. Your tone: %s." % [persona.name, persona.gender, persona.tone])
+	lines.append_array(_persona_lines(persona))
 	lines.append("Speak natural, warm Hinglish (Hindi written in Roman letters mixed with simple English). If the user writes in another language, match it.")
 	lines.append("Your replies are spoken aloud: keep them short (1-3 sentences), conversational, with no emojis, no markdown, no lists and no stage directions.")
 	lines.append(_grammar_rule(str(persona.gender)))
@@ -306,7 +361,7 @@ func build_system_prompt() -> String:
 	lines.append("OUTPUT FORMAT (strict):")
 	lines.append("1. Begin EVERY reply with exactly one emotion tag: [neutral] [happy] [thinking] [angry] [shy] [surprised].")
 	lines.append("2. When the user clearly wants an action, append action tags after your sentence: [ACTION:OPEN_CHROME|search text or website] opens Google Chrome; [ACTION:OPEN_YOUTUBE|search text] opens YouTube search; [ACTION:SAVE_NOTE|note text] saves a note. Say briefly what you are doing.")
-	lines.append("   Body control: [ACTION:GESTURE|wave|nod|shake|bow|cheer|dance|shrug] performs that gesture with your body (use one when it fits: greet with wave, agree with nod, say no with shake, thank with bow, celebrate with cheer or dance). [ACTION:TURN|left|right|back|front|spin] turns your body.")
+	lines.append("   Body control: [ACTION:GESTURE|wave|nod|shake|bow|cheer|dance|shrug|hug|kiss] performs that gesture with your body (use one when it fits: greet with wave, agree with nod, say no with shake, thank with bow, celebrate with cheer or dance). [ACTION:TURN|left|right|back|front|spin] turns your body.")
 	if models != null and not models.llm_outfit_names().is_empty():
 		lines.append("   Outfit control: [ACTION:OUTFIT|part|on] or [ACTION:OUTFIT|part|off] puts on / takes off one of your own items: %s. Use it when the user asks or when it fits the moment; never remove anything else." % ", ".join(models.llm_outfit_names()))
 	lines.append("3. When the user tells you a lasting personal fact (name, likes, plans, people, routines), append [MEMORY:short fact in third person].")
